@@ -39,6 +39,7 @@ const bridge = {
   updater: {
     check: vi.fn(),
     download: vi.fn(),
+    cancelDownload: vi.fn(),
     quitAndInstall: vi.fn(),
     onMessage: vi.fn(),
     onProgress: vi.fn()
@@ -76,6 +77,7 @@ beforeEach(() => {
   bridge.app.isOnline.mockResolvedValue(true)
   bridge.updater.check.mockResolvedValue(undefined)
   bridge.updater.download.mockResolvedValue(undefined)
+  bridge.updater.cancelDownload.mockResolvedValue(undefined)
   bridge.updater.onMessage.mockImplementation(callback => {
     message = callback
     return vi.fn()
@@ -191,6 +193,87 @@ describe('software updates fail visibly and support retry', () => {
     await update.retry()
     expect(bridge.updater.download).toHaveBeenCalledTimes(2)
     expect(bridge.updater.quitAndInstall).toHaveBeenCalledOnce()
+  })
+  it.each(['resolve', 'reject'])(
+    'isolates an old download %s and late progress from an immediate retry',
+    async outcome => {
+      let finishOld!: () => void
+      let finishNew!: () => void
+      bridge.updater.cancelDownload.mockRejectedValueOnce(new Error('IPC unavailable'))
+      bridge.updater.download
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              finishOld = outcome === 'resolve' ? resolve : () => reject(new Error('old request'))
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>(resolve => {
+              finishNew = resolve
+            })
+        )
+      const update = useSoftwareUpdate(ref(1))
+      await offerSoftwareUpdate(update)
+      const first = update.updateNow()
+      const oldProgress = progress
+      oldProgress({ percent: 51 })
+      update.cancelDownload()
+      expect(bridge.updater.cancelDownload).toHaveBeenCalledOnce()
+      expect(bridge.updater.onProgress.mock.results[0].value).toHaveBeenCalledOnce()
+      expect(update.state.busy).toBe(false)
+      expect(update.status.value).toBe(6)
+      update.updateNowTip()
+      const second = update.updateNow()
+      expect(bridge.updater.download).toHaveBeenCalledTimes(2)
+      progress({ percent: 13 })
+      oldProgress({ percent: 99 })
+      finishOld()
+      await first
+      expect(update.state).toMatchObject({
+        busy: true,
+        progress: 13,
+        errorInfo: '',
+        errorStage: ''
+      })
+      expect(update.status.value).toBe(5)
+      expect(bridge.updater.onProgress.mock.results[1].value).not.toHaveBeenCalled()
+      expect(bridge.updater.quitAndInstall).not.toHaveBeenCalled()
+      progress({ percent: 75 })
+      expect(update.state.progress).toBe(75)
+      finishNew()
+      await second
+      expect(bridge.updater.quitAndInstall).toHaveBeenCalledOnce()
+    }
+  )
+  it('silently returns to the prompt on a main-process cancellation', async () => {
+    const update = useSoftwareUpdate(ref(1))
+    await offerSoftwareUpdate(update)
+    bridge.updater.download.mockResolvedValueOnce({ status: 'cancelled' })
+    await update.updateNow()
+    expect(update.status.value).toBe(6)
+    expect(update.state).toMatchObject({ busy: false, errorInfo: '', errorStage: '' })
+    expect(bridge.updater.cancelDownload).not.toHaveBeenCalled()
+    expect(bridge.updater.quitAndInstall).not.toHaveBeenCalled()
+  })
+  it('ignores a late installation failure after the attempt is dismissed', async () => {
+    const update = useSoftwareUpdate(ref(1))
+    await offerSoftwareUpdate(update)
+    let fail!: (error: Error) => void
+    bridge.updater.quitAndInstall.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject
+        })
+    )
+    const pending = update.updateNow()
+    await Promise.resolve()
+    expect(bridge.updater.quitAndInstall).toHaveBeenCalledOnce()
+    update.later()
+    fail(new Error('old install error'))
+    await pending
+    expect(update.status.value).toBe(6)
+    expect(update.state.errorInfo).toBe('')
   })
   it('rejects invalid progress and ignores callbacks after unmount', async () => {
     let finish!: () => void

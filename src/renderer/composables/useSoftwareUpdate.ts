@@ -1,4 +1,12 @@
-import { onMounted, onUnmounted, reactive, type Ref } from 'vue'
+import {
+  onMounted,
+  onScopeDispose,
+  onUnmounted,
+  reactive,
+  watch,
+  type InjectionKey,
+  type Ref
+} from 'vue'
 import JSON5 from 'json5'
 import { operationError } from './operationError'
 
@@ -26,6 +34,9 @@ function releaseNotes(value: unknown): { id: number | string; info: string }[] {
     return typeof info === 'string' && info.trim() ? [{ id: noteId, info }] : []
   })
 }
+export const softwareUpdateKey: InjectionKey<ReturnType<typeof useSoftwareUpdate>> =
+  Symbol('softwareUpdate')
+
 export function useSoftwareUpdate(status: Ref<number>, options: UpdateOptions = {}) {
   const state = reactive({
     progress: 0,
@@ -34,89 +45,128 @@ export function useSoftwareUpdate(status: Ref<number>, options: UpdateOptions = 
     softUpdateInfo: [] as { id: number | string; info: string }[],
     errorInfo: '',
     errorStage: '',
-    busy: false
+    busy: false,
+    installing: false,
+    firmwareBusy: false
   })
   let active = true
+  let generation = 0
   let unsubscribeMessage: (() => void) | undefined
   let unsubscribeProgress: (() => void) | undefined
-  let retryDownload = false
-  let installRequested = false
   let installTimer: ReturnType<typeof setTimeout> | undefined
   const enabled = () => active && (options.isEnabled?.() ?? true)
   const hasUpdate = () => state.softNewVersionData.length > 0
-  function cancelInstall() {
-    installRequested = false
+  function clearError() {
+    state.errorInfo = ''
+    state.errorStage = ''
+  }
+  function stopProgress() {
+    unsubscribeProgress?.()
+    unsubscribeProgress = undefined
+  }
+  function invalidate() {
+    generation++
     clearTimeout(installTimer)
     installTimer = undefined
+    state.busy = false
+    state.installing = false
+    // Only a pending download owns a progress subscription. Keep a completed
+    // download available in the main process when dismissing the countdown.
+    if (unsubscribeProgress) {
+      stopProgress()
+      void window.imkey.updater.cancelDownload().catch(() => {})
+    }
+  }
+  function later() {
+    invalidate()
+    clearError()
+    status.value = hasUpdate() ? 6 : 1
+  }
+  function guardFirmware(busy: Ref<boolean>) {
+    // Called in the child view's scope, so changing tabs releases its guard.
+    watch(
+      busy,
+      value => {
+        state.firmwareBusy = value
+        if (value && status.value === 5 && !state.installing) later()
+      },
+      { immediate: true, flush: 'sync' }
+    )
+    onScopeDispose(() => {
+      state.firmwareBusy = false
+    })
   }
   function fail(error: unknown, download: boolean) {
     if (!enabled()) return
-    cancelInstall()
-    retryDownload = download
+    clearTimeout(installTimer)
+    installTimer = undefined
+    state.installing = false
     state.errorInfo = operationError(error)
     state.errorStage = download ? 'download' : 'check'
     status.value = download ? 4 : 2
   }
-  function later() {
-    cancelInstall()
-    status.value = hasUpdate() ? 6 : 1
-  }
   function updateNowTip() {
-    if (!enabled() || !hasUpdate()) return
+    if (!enabled() || !hasUpdate() || state.firmwareBusy || status.value === 5) return
     status.value = 4
     state.progress = 0
-    state.errorInfo = ''
+    clearError()
   }
-  async function downloadAndUpdate() {
-    if (state.busy || !enabled() || !hasUpdate()) return
-    cancelInstall()
-    installRequested = true
+  async function updateNow(overrideInstallDelayMs?: number) {
+    if (state.busy || state.firmwareBusy || status.value === 5 || !enabled() || !hasUpdate()) return
+    const delay = overrideInstallDelayMs ?? options.installDelayMs ?? 0
+    const attempt = ++generation
+    const current = () =>
+      attempt === generation && enabled() && !state.errorInfo && !state.firmwareBusy
     state.busy = true
-    state.errorInfo = ''
+    state.progress = 0
+    clearError()
     status.value = 5
-    unsubscribeProgress?.()
     unsubscribeProgress = window.imkey.updater.onProgress(value => {
       if (
-        enabled() &&
+        current() &&
+        unsubscribeProgress &&
         record(value) &&
         typeof value.percent === 'number' &&
         Number.isFinite(value.percent)
       )
         state.progress = Math.max(0, Math.min(100, Math.round(value.percent)))
     })
+    async function install() {
+      if (!current()) return
+      state.installing = true
+      try {
+        await window.imkey.updater.quitAndInstall()
+      } catch (error) {
+        if (current()) fail(error, true)
+      }
+    }
     try {
-      await window.imkey.updater.download()
-      if (!enabled() || state.errorInfo || !installRequested) return
-      if (options.installDelayMs) {
-        installTimer = setTimeout(() => {
-          installTimer = undefined
-          if (enabled() && installRequested && !state.errorInfo)
-            void window.imkey.updater.quitAndInstall().catch(error => fail(error, true))
-        }, options.installDelayMs)
-      } else await window.imkey.updater.quitAndInstall()
+      const result = await window.imkey.updater.download()
+      if (!current()) return
+      stopProgress()
+      if (record(result) && result.status === 'cancelled') {
+        later()
+        return
+      }
+      if (delay > 0) installTimer = setTimeout(install, delay)
+      else await install()
     } catch (error) {
-      fail(error, true)
+      if (current()) fail(error, true)
     } finally {
-      state.busy = false
-      unsubscribeProgress?.()
-      unsubscribeProgress = undefined
+      if (attempt === generation) {
+        stopProgress()
+        state.busy = false
+      }
     }
   }
-  function updateNow() {
-    return downloadAndUpdate()
-  }
   function clearUpdate() {
-    cancelInstall()
-    retryDownload = false
     state.softNewVersionData = ''
     state.softUpdateInfo = []
     state.progress = 0
-    state.errorInfo = ''
-    state.errorStage = ''
-    status.value = 1
+    later()
   }
   function subscribe() {
-    unsubscribeMessage?.()
+    if (unsubscribeMessage) return
     unsubscribeMessage = window.imkey.updater.onMessage(value => {
       if (!enabled() || !record(value)) return
       if (value.action === 'error') {
@@ -130,30 +180,33 @@ export function useSoftwareUpdate(status: Ref<number>, options: UpdateOptions = 
           clearUpdate()
           return
         }
-        state.softNewVersionData = value.updateInfo.version.trim()
+        const version = value.updateInfo.version.trim()
+        const sameVersion = state.softNewVersionData === version
+        state.softNewVersionData = version
         state.softUpdateInfo = releaseNotes(value.updateInfo.releaseNotes)
-        state.errorInfo = ''
-        state.errorStage = ''
-        retryDownload = false
+        if (sameVersion && (status.value === 4 || status.value === 5)) return
+        if (status.value === 5) invalidate()
+        clearError()
         status.value = 6
       } else if (value.action === 'updateNotAva') clearUpdate()
     })
   }
   async function checkSoftUpdate() {
-    if (state.busy || !enabled()) return
+    if (state.busy || status.value === 5 || !enabled()) return
+    const attempt = ++generation
     state.busy = true
-    state.errorInfo = ''
+    clearError()
     subscribe()
     try {
       await window.imkey.updater.check()
     } catch (error) {
-      fail(error, false)
+      if (attempt === generation) fail(error, false)
     } finally {
-      state.busy = false
+      if (attempt === generation) state.busy = false
     }
   }
   function retry() {
-    return retryDownload ? downloadAndUpdate() : checkSoftUpdate()
+    return state.errorStage === 'download' ? updateNow() : checkSoftUpdate()
   }
   onMounted(() => {
     subscribe()
@@ -166,9 +219,18 @@ export function useSoftwareUpdate(status: Ref<number>, options: UpdateOptions = 
   })
   onUnmounted(() => {
     active = false
-    cancelInstall()
+    invalidate()
     unsubscribeMessage?.()
-    unsubscribeProgress?.()
   })
-  return { state, later, updateNowTip, updateNow, checkSoftUpdate, retry }
+  return {
+    status,
+    state,
+    guardFirmware,
+    later,
+    cancelDownload: later,
+    updateNowTip,
+    updateNow,
+    checkSoftUpdate,
+    retry
+  }
 }

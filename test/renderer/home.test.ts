@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { effectScope, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSoftwareUpdate } from '../../src/renderer/composables/useSoftwareUpdate'
 const lifecycle = vi.hoisted(() => ({ unmounted: [] as (() => void)[] }))
@@ -15,6 +15,7 @@ function createHome() {
     ),
     check: vi.fn().mockResolvedValue(undefined),
     download: vi.fn().mockResolvedValue(undefined),
+    cancelDownload: vi.fn().mockResolvedValue(undefined),
     quitAndInstall: vi.fn().mockResolvedValue(undefined)
   }
   vi.stubGlobal('window', { imkey: { updater, app: { getVersion: async () => '2.2.0' } } })
@@ -160,6 +161,7 @@ describe('home updater lifecycle', () => {
     )
     const downloading = home.updateNow()
     unmount()
+    expect(updater.cancelDownload).toHaveBeenCalledOnce()
     finishDownload()
     await downloading
     await vi.advanceTimersByTimeAsync(5000)
@@ -171,5 +173,80 @@ describe('home updater lifecycle', () => {
     await home.updateNow()
     expect(home.state.errorInfo).toBe('download unavailable')
     expect(status.value).toBe(4)
+  })
+  it('cancels only the countdown and can install after a fresh confirmation', async () => {
+    vi.useFakeTimers()
+    const { home, status, updater } = await createAvailableHome()
+    await home.updateNow()
+    await vi.advanceTimersByTimeAsync(4000)
+    home.later()
+    expect(status.value).toBe(6)
+    expect(updater.cancelDownload).not.toHaveBeenCalled()
+    home.updateNowTip()
+    await home.updateNow()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce()
+  })
+  it('keeps one subscription and the initiating delay across child view lifetimes', async () => {
+    vi.useFakeTimers()
+    const { home, status, updater } = await createAvailableHome()
+    await home.checkSoftUpdate()
+    expect(updater.onMessage).toHaveBeenCalledOnce()
+    expect(home.status).toBe(status)
+    await home.updateNow()
+    await vi.advanceTimersByTimeAsync(3000)
+    const settings = effectScope()
+    settings.run(() => home.guardFirmware(ref(false)))
+    updater.onMessage.mock.calls[0][0]({ action: 'updateAva', updateInfo: { version: '2.2.1' } })
+    expect(status.value).toBe(5)
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce()
+    settings.stop()
+  })
+  it('lets a device-initiated download install immediately after the device view unmounts', async () => {
+    vi.useFakeTimers()
+    const { home, updater } = await createAvailableHome()
+    const settings = effectScope()
+    settings.run(() => home.guardFirmware(ref(false)))
+    const download = home.updateNow(0)
+    settings.stop()
+    await download
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce()
+    expect(updater.cancelDownload).not.toHaveBeenCalled()
+  })
+  it('revokes pending installation as soon as firmware work starts and requires confirmation again', async () => {
+    vi.useFakeTimers()
+    const { home, status, updater } = await createAvailableHome()
+    const busy = ref(false)
+    const child = effectScope()
+    child.run(() => home.guardFirmware(busy))
+    await home.updateNow()
+    busy.value = true
+    expect(status.value).toBe(6)
+    home.updateNowTip()
+    await home.updateNow(0)
+    expect(status.value).toBe(6)
+    expect(updater.download).toHaveBeenCalledOnce()
+    busy.value = false
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+    home.updateNowTip()
+    await home.updateNow(0)
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce()
+    child.stop()
+  })
+  it('drops the installation intent when the target version changes', async () => {
+    vi.useFakeTimers()
+    const { home, status, updater } = await createAvailableHome()
+    await home.updateNow()
+    updater.onMessage.mock.calls[0][0]({ action: 'updateAva', updateInfo: { version: '2.3' } })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+    expect(status.value).toBe(6)
+    expect(home.state.softNewVersionData).toBe('2.3')
   })
 })

@@ -4,6 +4,8 @@ import UpdateReleaseNotes from '../UpdateReleaseNotes.vue'
 defineProps<{
   errorInfo?: string
   errorStage?: string
+  disabled?: boolean
+  installing?: boolean
   status: number
   progress: number
   softOldVersionData: string
@@ -51,6 +53,7 @@ const emit = defineEmits<{ later: []; updateNow: []; retry: [] }>()
           </button>
           <button
             class="updateNow"
+            :disabled="disabled"
             :class="errorInfo ? 'retry-button retry-inline' : ''"
             @click="emit('updateNow')"
           >
@@ -72,7 +75,9 @@ const emit = defineEmits<{ later: []; updateNow: []; retry: [] }>()
         <UpdateReleaseNotes :notes="softUpdateInfo" />
         <div>
           <el-progress color="#000" :percentage="progress"></el-progress>
-          <a href="#" @click.prevent="emit('later')">{{ $t('m.imKeyManager.cancel') }}</a>
+          <a v-if="!installing" href="#" @click.prevent="emit('later')">{{
+            $t('m.imKeyManager.cancel')
+          }}</a>
         </div>
       </div>
     </div>

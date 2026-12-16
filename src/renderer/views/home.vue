@@ -131,7 +131,8 @@
             <button
               class="updateNow"
               :class="errorInfo ? 'retry-button retry-inline' : ''"
-              @click="updateNow"
+              :disabled="updater.state.firmwareBusy"
+              @click="updateNow()"
             >
               {{ $t('m.imKeyManager.update_now') }}
             </button>
@@ -149,7 +150,9 @@
 
           <p>
             <el-progress color="#000" :percentage="progress"></el-progress>
-            <a href="#" @click.prevent="later">{{ $t('m.imKeyManager.cancel') }}</a>
+            <a v-if="!updater.state.installing" href="#" @click.prevent="later">{{
+              $t('m.imKeyManager.cancel')
+            }}</a>
           </p>
         </div>
       </div>
@@ -162,32 +165,29 @@
     </div>
     <div class="tip6" v-else-if="ownsUpdater && status == 6">
       <p>{{ $t('m.imKeyManager.found_imKey_manager_new_version') }}</p>
-      <button @click="updateNowTip">{{ $t('m.imKeyManager.update') }}</button>
+      <button :disabled="updater.state.firmwareBusy" @click="updateNowTip">
+        {{ $t('m.imKeyManager.update') }}
+      </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, toRefs, watch } from 'vue'
+import { computed, onMounted, provide, ref, toRefs } from 'vue'
 import { useRoute } from 'vue-router'
 import ErrorDetail from '../components/ErrorDetail.vue'
 import UpdateReleaseNotes from '../components/UpdateReleaseNotes.vue'
-import { useSoftwareUpdate } from '../composables/useSoftwareUpdate'
+import { softwareUpdateKey, useSoftwareUpdate } from '../composables/useSoftwareUpdate'
 const route = useRoute()
 const ownsUpdater = computed(() => route.path !== '/home/setting')
 const status = ref(1)
-const updater = useSoftwareUpdate(status, {
-  installDelayMs: 5000,
-  isEnabled: () => ownsUpdater.value
-})
+const updater = useSoftwareUpdate(status, { installDelayMs: 5000 })
+provide(softwareUpdateKey, updater)
 const { progress, softUpdateInfo, softOldVersionData, softNewVersionData, errorInfo, errorStage } =
   toRefs(updater.state)
 const { later, updateNowTip, updateNow, checkSoftUpdate, retry } = updater
-watch(ownsUpdater, owns => {
-  if (!owns) later()
-})
 onMounted(() => {
-  if (import.meta.env.PROD && ownsUpdater.value) void checkSoftUpdate()
+  if (import.meta.env.PROD) void checkSoftUpdate()
 })
 defineExpose({ checkHomeUpdate: checkSoftUpdate })
 </script>

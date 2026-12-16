@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { toRefs } from 'vue'
+import { inject, toRefs } from 'vue'
+import { softwareUpdateKey } from '../composables/useSoftwareUpdate'
 import AppList from '../components/manager/AppList.vue'
 import ManagerDialogs from '../components/manager/ManagerDialogs.vue'
 import { useAppManagement } from '../composables/useAppManagement'
@@ -8,6 +9,7 @@ const { appName, tip } = toRefs(management.state)
 const { supportCode, errorInfo, errorStage, busy, phase } = toRefs(management.firmware.state)
 const { apps, getApps, installApp, updateApp, deleteApp, ok } = management
 const { changeCode } = management.firmware
+inject(softwareUpdateKey, null)?.guardFirmware(busy)
 defineExpose({ apps, deleteApp })
 </script>
 <template>

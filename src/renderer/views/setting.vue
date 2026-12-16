@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import ErrorDetail from '../components/ErrorDetail.vue'
-import { ref, toRef, toRefs, watch } from 'vue'
+import { computed, inject, ref, toRefs, watch } from 'vue'
 import DeviceInfo from '../components/settings/DeviceInfo.vue'
 import DeviceVerificationCard from '../components/device/DeviceVerificationCard.vue'
 import SettingsDialogs from '../components/settings/SettingsDialogs.vue'
 import UpdateStatus from '../components/settings/UpdateStatus.vue'
 import { useSettings } from '../composables/useSettings'
-import { useSoftwareUpdate } from '../composables/useSoftwareUpdate'
+import { softwareUpdateKey, useSoftwareUpdate } from '../composables/useSoftwareUpdate'
 import { useFirmwareConfirmation } from '../composables/useFirmwareConfirmation'
 import { useDeviceStore } from '../store'
 const settings = useSettings()
@@ -22,7 +22,7 @@ watch(
 function confirmFirmwareVersions(): void {
   confirmationError.value = !firmwareConfirmation.confirm().isSuccess
 }
-const { status, SN, copyTooltipDisabled, checkingUpdate, initializing, autoChecking } = toRefs(
+const { SN, copyTooltipDisabled, checkingUpdate, initializing, autoChecking } = toRefs(
   settings.state
 )
 const verification = settings.secureCheck
@@ -37,20 +37,24 @@ const {
   cosOldVersionData,
   isCosUpdate
 } = toRefs(settings.firmware.state)
-const updater = useSoftwareUpdate(toRef(settings.state, 'status'))
+const updater = inject(softwareUpdateKey, null) ?? useSoftwareUpdate(ref(1))
+updater.guardFirmware(busy)
+const { status, later, updateNow, updateNowTip, checkSoftUpdate } = updater
+const showUpdateStatus = computed(
+  () =>
+    !busy.value &&
+    (status.value === 4 ||
+      status.value === 5 ||
+      (status.value === 2 && !settings.state.deviceUnavailable && supportCode.value === 0))
+)
 const { progress, softOldVersionData, softNewVersionData, softUpdateInfo } = toRefs(updater.state)
 const { copyText, exportBindCode } = settings
 const { changeCode, isShowalert, updateFirmware } = settings.firmware
-const { later, updateNow, updateNowTip, checkSoftUpdate } = updater
 defineExpose({ checkSoftUpdate })
 </script>
 <template>
   <div
-    v-if="
-      status == 1 ||
-      status == 6 ||
-      (status == 2 && (!updater.state.errorInfo || settings.state.deviceUnavailable))
-    "
+    v-if="!showUpdateStatus || settings.state.deviceUnavailable"
     class="container device-page"
     data-testid="device-page"
   >
@@ -123,10 +127,8 @@ defineExpose({ checkSoftUpdate })
       @verify="!busy && !autoChecking && verification.check()"
     />
     <ErrorDetail
-      :message="
-        settings.state.deviceUnavailable ? '' : settings.state.errorInfo || updater.state.errorInfo
-      "
-      :stage="settings.state.errorInfo ? settings.state.errorStage : updater.state.errorStage"
+      :message="settings.state.deviceUnavailable ? '' : settings.state.errorInfo"
+      :stage="settings.state.errorStage"
     />
     <SettingsDialogs
       v-if="!settings.state.deviceUnavailable"
@@ -147,17 +149,19 @@ defineExpose({ checkSoftUpdate })
     </div>
   </div>
   <UpdateStatus
-    v-else
+    v-if="showUpdateStatus"
     :status="status"
-    :error-info="updater.state.errorInfo || settings.state.errorInfo"
-    :error-stage="updater.state.errorInfo ? updater.state.errorStage : settings.state.errorStage"
-    @retry="updater.state.errorInfo ? updater.retry() : settings.init()"
+    :disabled="busy"
+    :installing="updater.state.installing"
+    :error-info="updater.state.errorInfo"
+    :error-stage="updater.state.errorStage"
+    @retry="checkSoftUpdate"
     :progress="progress"
     :soft-old-version-data="softOldVersionData"
     :soft-new-version-data="softNewVersionData"
     :soft-update-info="softUpdateInfo"
     @later="later"
-    @update-now="updateNow"
+    @update-now="!busy && updateNow(0)"
   />
 </template>
 <style src="../styles/setting.css"></style>

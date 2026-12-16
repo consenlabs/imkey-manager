@@ -33,6 +33,7 @@ export interface ImkeyApi {
   updater: {
     check(): Promise<unknown>
     download(): Promise<unknown>
+    cancelDownload(): Promise<void>
     quitAndInstall(): Promise<void>
     onMessage(cb: (value: unknown) => void): () => void
     onProgress(cb: (value: unknown) => void): () => void
@@ -56,6 +57,7 @@ const api: ImkeyApi = {
   updater: {
     check: () => ipcRenderer.invoke('updater:check'),
     download: () => ipcRenderer.invoke('updater:download'),
+    cancelDownload: () => ipcRenderer.invoke('updater:cancel'),
     quitAndInstall: () => ipcRenderer.invoke('updater:install'),
     onMessage: cb => subscribe('updater:message', cb),
     onProgress: cb => subscribe('updater:progress', cb)

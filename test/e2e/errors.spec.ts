@@ -6,12 +6,17 @@ import {
   type Page,
   type Locator
 } from '@playwright/test'
-import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 let application: ElectronApplication
 let page: Page
 let directory: string
+async function configureDevice(options: Record<string, unknown>) {
+  const file = path.join(directory, 'control.json')
+  await writeFile(file + '.tmp', JSON.stringify({ sn: 'SN123', ...options }))
+  await rename(file + '.tmp', file)
+}
 async function launch(scenario = 'ready', language = 'en-US') {
   directory = await mkdtemp(path.join(os.tmpdir(), 'imkey-error-'))
   const env = Object.fromEntries(
@@ -25,6 +30,14 @@ async function launch(scenario = 'ready', language = 'en-US') {
     IMKEY_TEST_USER_DATA: directory,
     IMKEY_E2E_SCENARIO: scenario
   })
+  if (scenario === 'controlled') {
+    await configureDevice({})
+    Object.assign(env, {
+      IMKEY_CONNECTOR_MOCK: path.resolve('test/fixtures/device-pages-connector.cjs'),
+      IMKEY_DEVICE_PAGES_CONTROL: path.join(directory, 'control.json'),
+      IMKEY_DEVICE_PAGES_LOG: path.join(directory, 'calls.log')
+    })
+  }
   application = await electron.launch({ args: [path.resolve('.'), `--lang=${language}`], env })
   page = await application.firstWindow()
   await expect(page.locator('.appStart')).toBeVisible()
@@ -56,6 +69,20 @@ async function checkUpdate(method = 'checkSoftUpdate') {
     }
     if (!invoke(root)) throw new Error(`Component method ${name} is not exposed`)
   }, method)
+}
+async function backgroundCheck(result: 'update-available' | 'update-not-available' | 'error') {
+  await application.evaluate(({ app }, event) => {
+    const require = process
+      .getBuiltinModule('module')
+      .createRequire(app.getAppPath() + '/package.json')
+    const updater = require('electron-updater').autoUpdater
+    updater.checkForUpdates = async () => {
+      if (event === 'error') updater.emit('error', new Error('E2E background check failed'))
+      else updater.emit(event, { version: '2.2.1', releaseNotes: 'Cross-page update' })
+      return null
+    }
+  }, result)
+  await page.evaluate(() => window.imkey.updater.check())
 }
 async function expectButtonsInside(box: Locator) {
   await expect(box).toBeVisible()
@@ -234,7 +261,8 @@ test('home updater errors remain visible and settings owns exactly one update UI
   await page.locator('.later').click()
   await settings()
   await expect(page.locator('.home-update-error')).toHaveCount(0)
-  await expect(page.locator('.tip6')).toHaveCount(0)
+  await expect(page.locator('.tip6')).toHaveCount(1)
+  await expect(page.locator('.tip6')).toBeVisible()
   await checkUpdate()
   await expect(page.locator('.tip6')).toHaveCount(1)
   await page.locator('.tip6 button').click()
@@ -244,6 +272,170 @@ test('home updater errors remain visible and settings owns exactly one update UI
   await expect(page.locator('.update-info-scroller')).toContainText('E2E release note')
   await expect(page.locator('.status4AlertBox')).not.toContainText('新增暗黑模式')
   await page.screenshot({ path: 'test-results/error-home-updater-owner.png', fullPage: true })
+})
+
+test('one update prompt, dialog and download survive tab changes and cancellation allows immediate retry', async () => {
+  await launch()
+  await connect()
+  await expect(page.locator('.manager-home')).toBeVisible()
+  await application.evaluate(({ app }) => {
+    const require = process
+      .getBuiltinModule('module')
+      .createRequire(app.getAppPath() + '/package.json')
+    const updater = require('electron-updater').autoUpdater
+    let attempts = 0
+    let cancelled = 0
+    updater.downloadUpdate = (token: import('electron-updater').CancellationToken) =>
+      token.createPromise((_resolve, _reject, onCancel) => {
+        if (++attempts !== cancelled + 1) throw new Error('Previous download still active')
+        onCancel(() => {
+          cancelled++
+        })
+        updater.emit('download-progress', { percent: attempts === 1 ? 37 : 63 })
+      })
+  })
+  await backgroundCheck('update-available')
+  const ui = page.locator('.tip6, .status4AlertBox, .status5AlertBox')
+  const progress = page.locator('.status5AlertBox .el-progress')
+  for (const selector of ['.tip6', '.status4AlertBox', '.status5AlertBox']) {
+    for (const index of [1, 2, 0]) {
+      const tab = page.locator('.routerBar li').nth(index)
+      // The modal covers the sidebar. Trigger the same router-link handler beneath it.
+      if (selector === '.tip6') await tab.click()
+      else await tab.dispatchEvent('click')
+      await expect(tab).toHaveClass(/router-link-exact-active/)
+      await expect(ui).toHaveCount(1)
+      await expect(page.locator(selector)).toBeVisible()
+      if (selector !== '.tip6') await expect(ui).toContainText('Cross-page update')
+      if (selector === '.status5AlertBox')
+        await expect(progress).toHaveAttribute('aria-valuenow', '37')
+    }
+    if (selector === '.tip6') await page.locator('.tip6 button').click()
+    if (selector === '.status4AlertBox') await page.locator('.updateNow').click()
+  }
+  await page.locator('.routerBar li').nth(2).dispatchEvent('click')
+  await expect(page.locator('.routerBar li').nth(2)).toHaveClass(/router-link-exact-active/)
+  await page.locator('.status5AlertBox a').click()
+  await page.locator('.tip6 button').click()
+  await page.locator('.updateNow').click()
+  await expect(progress).toHaveAttribute('aria-valuenow', '63')
+  await expect(ui).toHaveCount(1)
+  await page.locator('.status5AlertBox a').click()
+  await expect(page.locator('.tip6')).toBeVisible()
+  await expect(page.locator('.operation-error')).toHaveCount(0)
+})
+
+for (const start of ['home', 'device']) {
+  test(`${start} keeps its install delay after changing tabs`, async () => {
+    await launch()
+    await connect()
+    await expect(page.locator('.manager-home')).toBeVisible()
+    if (start === 'device') await settings()
+    const download = await application.evaluateHandle(({ app }) => {
+      const require = process
+        .getBuiltinModule('module')
+        .createRequire(app.getAppPath() + '/package.json')
+      const updater = require('electron-updater').autoUpdater
+      let installs = 0
+      let finish: () => void
+      updater.downloadUpdate = () =>
+        new Promise<void>(resolve => {
+          finish = () => {
+            updater.emit('update-downloaded', { version: '2.2.1' })
+            resolve()
+          }
+          updater.emit('download-progress', { percent: 25 })
+        })
+      updater.quitAndInstall = () => installs++
+      return { finish: () => finish(), installs: () => installs }
+    })
+    const progress = page.locator('.status5AlertBox .el-progress')
+    const installs = () => download.evaluate(mock => mock.installs())
+    const finish = async () => {
+      await download.evaluate(mock => mock.finish())
+      await expect(progress).toHaveAttribute('aria-valuenow', '100')
+    }
+    await backgroundCheck('update-available')
+    await page.locator('.tip6 button').click()
+    const now = Date.now()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now + 60000)
+    await page.locator('.updateNow').dispatchEvent('click')
+    await expect(progress).toHaveAttribute('aria-valuenow', '25')
+    if (start === 'home') {
+      await finish()
+      await page.clock.fastForward(3000)
+    }
+    const destination = page.locator('.routerBar li').nth(start === 'home' ? 2 : 0)
+    await destination.dispatchEvent('click')
+    await expect(destination).toHaveClass(/router-link-exact-active/)
+    if (start === 'home') {
+      await expect(progress).toHaveAttribute('aria-valuenow', '100')
+      await page.clock.fastForward(1999)
+      expect(await installs()).toBe(0)
+      await page.clock.fastForward(1)
+    } else {
+      await finish()
+    }
+    await expect.poll(installs).toBe(1)
+    await expect(page.locator('.status5AlertBox')).toBeVisible()
+    await expect(page.locator('.status5AlertBox a')).toHaveCount(0)
+  })
+}
+
+test('background update results and errors keep device failure details and controls intact', async () => {
+  await launch('controlled')
+  await connect()
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
+  await configureDevice({ fault: { id: 'disconnect', method: 'device_connect' } })
+  await page.locator('.routerBar li').nth(2).click()
+  await page.getByRole('dialog').locator('.el-message-box__headerbtn').click()
+  const card = page.getByTestId('device-page-error')
+  await expect(card).toBeVisible()
+  const message = await card.innerText()
+  for (const result of ['update-available', 'update-not-available', 'error'] as const) {
+    await backgroundCheck(result)
+    await expect(page.locator('.tip6')).toHaveCount(result === 'update-available' ? 1 : 0)
+    await expect(card).toBeVisible()
+    await expect(card).toHaveText(message, { useInnerText: true })
+    await expect(page.locator('.serial-number-row dd > span')).toHaveText('—')
+    await expect(page.getByTestId('firmware-check-button')).toBeDisabled()
+    await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+    await expect(page.locator('.exportBindCode')).toBeDisabled()
+  }
+})
+
+test('Bluetooth confirmation hides the update prompt and firmware work blocks software updates', async () => {
+  await launch('controlled')
+  await connect()
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
+  const ble = { latestBle: '3.1.0' }
+  await configureDevice(ble)
+  await settings()
+  await backgroundCheck('update-available')
+  const update = page.locator('.tip6 button')
+  await expect(update).toBeEnabled()
+  await page.getByTestId('firmware-upgrade-button').click()
+  await expect(page.locator('.alert2 button')).toBeVisible()
+  await expect(page.locator('.tip6')).toHaveCount(0)
+  await backgroundCheck('error')
+  await expect(page.locator('.alert2 button')).toBeVisible()
+  await expect(page.locator('.status2')).toHaveCount(0)
+  await backgroundCheck('update-available')
+  await expect(page.locator('.tip6')).toHaveCount(0)
+  await configureDevice({ ...ble, gate: true, gateMethod: 'cos_update' })
+  try {
+    await page.locator('.alert2 button').click()
+    const progress = page.locator('dialog.firmware-progress-dialog')
+    await expect(progress).toHaveAttribute('data-phase', 'update')
+    await expect(update).toBeDisabled()
+    await backgroundCheck('error')
+    await expect(progress).toBeVisible()
+    await expect(page.locator('.status2, .status4AlertBox, .status5AlertBox')).toHaveCount(0)
+  } finally {
+    await configureDevice(ble)
+  }
+  await expect(page.locator('.alert2')).toContainText('Update completed')
 })
 
 for (const language of ['en-US', 'zh-CN']) {

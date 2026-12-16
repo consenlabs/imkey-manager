@@ -29,6 +29,7 @@ describe('isolated preload bridge', () => {
     expect(Object.keys(api.updater)).toEqual([
       'check',
       'download',
+      'cancelDownload',
       'quitAndInstall',
       'onMessage',
       'onProgress'
@@ -44,6 +45,7 @@ describe('isolated preload bridge', () => {
     await api.app.isOnline()
     await api.updater.check()
     await api.updater.download()
+    await api.updater.cancelDownload()
     await api.updater.quitAndInstall()
     expect(electron.invoke.mock.calls).toEqual([
       ['device:call', 'getSeid', undefined],
@@ -55,6 +57,7 @@ describe('isolated preload bridge', () => {
       ['app:online'],
       ['updater:check'],
       ['updater:download'],
+      ['updater:cancel'],
       ['updater:install']
     ])
   })
