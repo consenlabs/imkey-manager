@@ -2,7 +2,14 @@
 ; 目标机器缺少该运行库时 LoadLibrary 返回 Win32 error 126，应用启动即报错，
 ; 因此安装时检测并静默安装随包附带的 vc_redist.x86.exe。
 
-!if /FileExists "${PROJECT_DIR}/vc_redist.x86.exe"
+; Windows makensis requires native separators for the compile-time file check.
+!ifdef NSIS_WIN32_MAKENSIS
+  !define VC_REDIST_X86_PATH "${PROJECT_DIR}\vc_redist.x86.exe"
+!else
+  !define VC_REDIST_X86_PATH "${PROJECT_DIR}/vc_redist.x86.exe"
+!endif
+
+!if /FileExists "${VC_REDIST_X86_PATH}"
 !else
   !error "缺少 vc_redist.x86.exe：请从 https://aka.ms/vs/17/release/vc_redist.x86.exe 下载并放到项目根目录后再打包"
 !endif
@@ -22,7 +29,7 @@
   ${OrIf} $2 != 1
     DetailPrint "Installing Microsoft Visual C++ Redistributable (x86)..."
     InitPluginsDir
-    File "/oname=$PLUGINSDIR\vc_redist.x86.exe" "${PROJECT_DIR}/vc_redist.x86.exe"
+    File "/oname=$PLUGINSDIR\vc_redist.x86.exe" "${VC_REDIST_X86_PATH}"
     ExecWait '"$PLUGINSDIR\vc_redist.x86.exe" /install /quiet /norestart' $1
     ; 0 成功，1638 已安装更新版本，3010 成功但需重启
     ${If} $1 != 0

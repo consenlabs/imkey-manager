@@ -1,7 +1,20 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
+const { parse } = require('dotenv')
 const { nativePath } = require('./prepare-native.cjs')
+
+async function prepareWindowsKeyEnv (appOutDir) {
+  const file = path.join(appOutDir, 'key.env')
+  const bytes = await fs.readFile(file)
+  const utf16le = bytes[0] === 0xff && bytes[1] === 0xfe
+  const contents = new TextDecoder(utf16le ? 'utf-16le' : 'utf-8', { fatal: true }).decode(bytes)
+  if (!parse(contents).bindCode_encryptionKey) {
+    throw new Error('Windows package key.env must define a non-empty bindCode_encryptionKey')
+  }
+  // extraResources copies the original bytes. Normalize only the packaged copy for dotenv.
+  if (utf16le) await fs.writeFile(file, contents, 'utf8')
+}
 
 // No network access during packaging: preparation uses installed or explicitly cached prebuilds.
 module.exports = async function packageNative (context) {
@@ -20,6 +33,7 @@ module.exports = async function packageNative (context) {
     }
     await fs.copyFile(x64, arm64)
   } else if (context.electronPlatformName === 'win32') {
+    await prepareWindowsKeyEnv(context.appOutDir)
     const native = await nativePath(root, 'win32-ia32')
     const header = await fs.readFile(native)
     const peOffset = header.length >= 64 ? header.readUInt32LE(60) : header.length

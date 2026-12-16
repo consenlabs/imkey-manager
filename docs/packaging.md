@@ -95,7 +95,7 @@ macOS 应使用满足 Electron 43 最低运行要求的 macOS 12 或更新系统
 这里使用官方 Electron 预编译包，不从源码编译 Electron；不需要重新构建旧 ffi 模块。
 公证的 Xcode 要求见 [@electron/notarize 官方说明](https://github.com/electron/notarize/blob/main/README.md)。
 
-`key.env` 放在项目根目录，由构建配置复制到上表规定位置。
+`key.env` 放在项目根目录，建议保存为 UTF-8。Windows 打包会在 `afterPack` 阶段将带 BOM 的 UTF-16 LE 副本转换为 UTF-8，并校验 dotenv 能读到非空的 `bindCode_encryptionKey`。转换只修改打包输出，不修改原文件。
 公证仍沿用 `TEAM_SHORT_NAME`、`APPLE_ID`、`APPLE_ID_PASSWORD`，由打包机进程环境或项目根 `.env` 提供，
 afterSign hook 通过 dotenv 加载；不把凭据内容写进文档、日志或仓库。
 `identity=null` 跳过公证，既有证书签名与 entitlements 保持不变。
