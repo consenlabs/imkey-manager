@@ -32,8 +32,11 @@ export async function refreshDeviceIdentity(
   } catch (error) {
     result = { isSuccess: false, result: operationError(error) }
   }
-  if (!active() || device.sessionId !== sessionId)
+  if (!active() || device.sessionId !== sessionId) {
+    // Page operations are serialized. Release only this session's loading state.
+    if (hideCachedData && device.sessionId === sessionId) device.identityChecking = false
     return { isSuccess: false, result: 'Device operation cancelled', code: 'OPERATION_CANCELLED' }
+  }
   if (!result.isSuccess) {
     if (
       preserveOnTransportError &&

@@ -15,6 +15,47 @@ beforeEach(() => {
   }))
 })
 
+it('keeps an authorized session navigable while a page checks identity and after it leaves', async () => {
+  const device = useDeviceStore()
+  device.connectedSeid = 'SEID-A'
+  device.identityReady = true
+  const sessionId = device.sessionId
+  expect(device.authorizeHome(sessionId, 'SEID-A', { isSuccess: true, result: 'xpub-ready' })).toBe(
+    true
+  )
+  let active = true
+  let finish!: (value: DeviceResult) => void
+  call.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve
+      })
+  )
+  const pending = refreshDeviceIdentity(call as typeof callDevice, device, () => active)
+  expect(device.identityChecking).toBe(true)
+  expect(device.canEnterHome).toBe(true)
+  active = false
+  finish({ isSuccess: false, result: 'device_not_connected' })
+  expect(await pending).toMatchObject({ code: 'OPERATION_CANCELLED' })
+  expect(device.identityChecking).toBe(false)
+  expect(device.sessionId).toBe(sessionId)
+  expect(device.canEnterHome).toBe(true)
+})
+
+it('still revokes access when the active page detects a real disconnection', async () => {
+  const device = useDeviceStore()
+  device.connectedSeid = 'SEID-A'
+  device.identityReady = true
+  expect(
+    device.authorizeHome(device.sessionId, 'SEID-A', { isSuccess: true, result: 'xpub-ready' })
+  ).toBe(true)
+  call.mockResolvedValueOnce({ isSuccess: false, result: 'device_not_connected' })
+  await refreshDeviceIdentity(call as typeof callDevice, device, () => true)
+  expect(device.canEnterHome).toBe(false)
+  expect(device.identityChecking).toBe(false)
+  expect(device.homeAuthorization).toBeNull()
+})
+
 it('publishes identity and binding together only after a completed identity check', async () => {
   const device = useDeviceStore()
   let release!: (value: DeviceResult) => void

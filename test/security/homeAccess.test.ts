@@ -89,6 +89,13 @@ describe('home entry authorization', () => {
     expect(device.canEnterHome).toBe(false)
   })
 
+  it('does not grant new home access while an identity check is pending', () => {
+    const device = useDeviceStore()
+    device.prepareIdentityCheck()
+    expect(device.authorizeHome(device.sessionId, 'SEID-A', wallet)).toBe(false)
+    expect(device.canEnterHome).toBe(false)
+  })
+
   it('rejects stale wallet responses and changed device identity', () => {
     const device = useDeviceStore()
     device.connectedSeid = 'SEID-A'

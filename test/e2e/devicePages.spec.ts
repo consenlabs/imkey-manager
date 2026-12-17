@@ -302,6 +302,33 @@ test('fast navigation while a home identity check is pending cannot expose cache
   expect(await count('device_secure_check')).toBe(secureChecks)
 })
 
+test('rapid Home, Apps and Device navigation stays authorized during the first device identity check', async () => {
+  await launch()
+  await tab(1)
+  await expect(page.locator('.appItem')).toHaveCount(1)
+  const connections = await count('device_connect')
+  // Keep the first Device visit in flight through the next navigation cycle.
+  await configure({ gate: true, gateMethod: 'device_connect' })
+  try {
+    await tab(2)
+    await expect.poll(() => count('device_connect')).toBe(connections + 1)
+    await tab(0)
+    await expect(page).toHaveURL(/#\/home\/welcomeHome$/)
+    await tab(1)
+    await expect(page).toHaveURL(/#\/home\/manager$/)
+    await tab(2)
+    await expect(page).toHaveURL(/#\/home\/setting$/)
+    await expect(page.locator('.serial-number-row dd > span')).toHaveText('—')
+    await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+  } finally {
+    await configure({ gate: false })
+  }
+  await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
+  await expect(page.locator('.connectDevice')).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
 test('home verification shares activation and genuine results with the device page', async () => {
   await launch()
   await verify()

@@ -52,6 +52,7 @@ export const useDeviceStore = defineStore('device', {
       if (
         sessionId !== this.sessionId ||
         !this.identityReady ||
+        this.identityChecking ||
         !seid ||
         seid.toUpperCase() !== this.connectedSeid.toUpperCase() ||
         !wallet.isSuccess ||
@@ -85,8 +86,8 @@ export const useDeviceStore = defineStore('device', {
       this.clearVerification()
     },
     prepareIdentityCheck() {
-      // Hide cached device details until this page confirms the same physical device.
-      this.identityReady = false
+      // A pending refresh hides cached details. Only a failed check invalidates
+      // the confirmed identity used by the home navigation guard.
       this.identityChecking = true
     }
   }
