@@ -15,6 +15,7 @@ const props = defineProps<{
   activationStatus: boolean | null
   activatedAt: string | null
   disabled?: boolean
+  refreshing?: boolean
 }>()
 const emit = defineEmits<{ verify: []; details: [] }>()
 const verified = computed(() => props.status === 'success')
@@ -37,7 +38,12 @@ async function openVerificationInfo() {
     :data-status="status"
     :aria-busy="busy"
   >
-    <h3>{{ $t('m.devicePages.verification') }}</h3>
+    <h3>
+      {{ $t('m.devicePages.verification') }}
+      <span v-if="refreshing && verified" class="identity-refresh" role="status">
+        {{ $t('m.devicePages.cached_device') }}
+      </span>
+    </h3>
     <div class="verification-panel" :class="{ 'home-verified': variant === 'home' && verified }">
       <template v-if="variant === 'home' && !verified">
         <div class="device-illustration" aria-hidden="true">
@@ -128,6 +134,12 @@ async function openVerificationInfo() {
   box-sizing: border-box;
   min-height: 158px;
   border: 1.5px solid #f1f2fa;
+}
+.identity-refresh {
+  margin-left: 12px;
+  font-size: 13px;
+  font-weight: 400;
+  color: #73758b;
 }
 .verification-home .verification-panel {
   display: flex;

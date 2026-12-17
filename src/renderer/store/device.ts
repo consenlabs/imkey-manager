@@ -21,6 +21,7 @@ export const useDeviceStore = defineStore('device', {
     activeStatus: '',
     bindStatus: '',
     homeAuthorization: null as { sessionId: number; seid: string } | null,
+    homeVisited: false,
     apps: [] as DeviceApplet[],
     isCosUpdate: false,
     cosOldVersionData: '',
@@ -71,6 +72,7 @@ export const useDeviceStore = defineStore('device', {
     invalidateDeviceData() {
       this.revokeHomeAccess()
       this.sessionId = ++sessionSequence
+      this.homeVisited = false
       this.deviceInfo = null
       this.firmwareInfo = null
       this.apps = []

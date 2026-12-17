@@ -4,24 +4,32 @@ import { refreshDeviceIdentity } from './deviceIdentity'
 import { useDeviceOperation } from './useDeviceOperation'
 import { useDeviceRecovery } from './useDeviceRecovery'
 
-// A cached verification belongs to the previously observed device, not whatever
-// is currently connected. Do not display it until this page confirms identity.
 export function useHomeDeviceIdentity() {
   const scope = useDeviceOperation()
   const device = useDeviceStore()
   const recovery = useDeviceRecovery(scope)
-  const confirmed = ref(false)
-  const ready = computed(() => confirmed.value && device.identityReady && !device.identityChecking)
-  const checking = ref(true)
+  const confirmedSession = ref<number>()
+  const ready = computed(
+    () =>
+      !device.identityChecking &&
+      (device.canEnterHome || (confirmedSession.value === device.sessionId && device.identityReady))
+  )
+  // Connection and setup already verified binding, wallet and SEID just before
+  // routing here. A later firmware reauthorization is still the same session.
+  const firstEntry = !device.homeVisited && device.canEnterHome && !device.identityChecking
+  const checking = ref(!firstEntry)
   let pending = false
 
   async function confirm(): Promise<void> {
     if (!scope.active() || pending) return
     pending = true
     checking.value = true
-    confirmed.value = false
+    confirmedSession.value = undefined
+    const sessionId = device.sessionId
+    const authorized = device.canEnterHome
     try {
       await scope.run(async () => {
+        if (device.sessionId !== sessionId) return
         const result = await refreshDeviceIdentity(scope.call, device, scope.active, {
           hideCachedData: false
         })
@@ -30,7 +38,8 @@ export function useHomeDeviceIdentity() {
           if (result.code !== 'OPERATION_CANCELLED') recovery.offer(result, confirm)
           return
         }
-        confirmed.value = true
+        // A successful reconnect retry can restore this view without granting route access.
+        if (!authorized) confirmedSession.value = sessionId
       }, 'homeIdentity')
     } finally {
       pending = false
@@ -38,6 +47,9 @@ export function useHomeDeviceIdentity() {
     }
   }
 
-  onMounted(() => void confirm())
+  onMounted(() => {
+    device.homeVisited = true
+    if (!firstEntry || !ready.value) void confirm()
+  })
   return { ready, checking, confirm }
 }

@@ -48,6 +48,8 @@ export function useSecureCheck(options: { scope?: DeviceOperation } = {}) {
     const current = () => scope.active() && device.verificationRevision === revision
     device.verification.status = 'checking'
     return scope.run(async () => {
+      // A background identity check ahead of this click can invalidate its session.
+      if (!current()) return
       try {
         const connected = await refreshDeviceIdentity(call, device, scope.active, {
           hideCachedData: false

@@ -9,6 +9,7 @@ export const m = {
     device: '设备',
     device_subtitle: '查看设备信息、验证结果及固件版本',
     device_information: '设备信息',
+    cached_device: '上次读取的结果，正在确认当前设备…',
     verification: '设备验证',
     verify_your_device: '验证你的 imKey Pro',
     verification_suggestion: '建议验证设备身份，并查看激活状态。',

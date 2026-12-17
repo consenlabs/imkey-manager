@@ -75,6 +75,13 @@ async function launch(options: Control = {}): Promise<void> {
 async function tab(index: number): Promise<void> {
   await page.locator('.routerBar li').nth(index).click()
 }
+// A cached button is enabled before the background identity read completes.
+// Wait for that read before changing the fixture for the next visit.
+async function returnHome(): Promise<void> {
+  const bindings = await count('bind_check')
+  await tab(0)
+  await expect.poll(() => count('bind_check')).toBe(bindings + 1)
+}
 async function devicePage(): Promise<void> {
   await tab(2)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
@@ -181,29 +188,45 @@ for (const gateMethod of ['device_connect', 'get_firmware_version']) {
   })
 }
 
-test('cached firmware stays hidden until the device identity is checked on page reentry', async () => {
+test('freshly authorized Home reuses the final connection check until an operation starts', async () => {
+  await launch()
+  expect(await count('device_connect')).toBe(1)
+  await verify()
+  expect(await count('device_connect')).toBe(3)
+})
+
+test('cached firmware and verification remain available during the Device identity check', async () => {
   await launch()
   await devicePage()
   await checkFirmware()
   await verify()
-  await tab(0)
+  await returnHome()
   await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
     'data-status',
     'success'
   )
   const connections = await count('device_connect')
+  const bindings = await count('bind_check')
   const firmwareChecks = await count('cos_check_update')
   const secureChecks = await count('device_secure_check')
   await configure({ gate: true, gateMethod: 'device_connect' })
   await tab(2)
   await expect.poll(() => count('device_connect')).toBe(connections + 1)
-  await expect(page.locator('body')).not.toContainText('PAGE-SN-A')
-  await expect(page.getByTestId('device-verification-card')).not.toHaveAttribute(
+  await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
+  await expect(page.locator('.device-page-info [role="status"]')).toContainText(
+    'Showing previous results'
+  )
+  await expect(page.getByTestId('firmware-check-result')).toHaveAttribute('data-status', 'latest')
+  await expect(page.getByTestId('firmware-check-button')).toBeEnabled()
+  await expect(page.locator('.exportBindCode')).toBeEnabled()
+  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
     'data-status',
     'success'
   )
-  await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
   await configure({ gate: false })
+  await expect.poll(() => count('bind_check')).toBe(bindings + 1)
+  await expect(page.locator('.device-page-info .identity-refresh')).toHaveCount(0)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
   await expect(page.getByTestId('firmware-check-result')).toHaveAttribute('data-status', 'latest')
   await expect(page.getByTestId('firmware-check-button')).toBeEnabled()
@@ -225,8 +248,8 @@ test('leaving initial loading discards its late response before a fresh device p
   await expect.poll(() => count('get_firmware_version')).toBe(readsBeforeEntry + 1)
   await expectInitialLoading()
   await tab(0)
-  // The home identity check is queued behind the abandoned device read.
-  await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+  // The queued Home identity check does not block interaction.
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
   await configure({ gate: false, sn: 'PAGE-SN-REFRESHED', firmware: '2.0.0' })
   await tab(2)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-REFRESHED')
@@ -248,13 +271,15 @@ test('same-device page visits recheck identity and reuse firmware and verificati
   const secureChecks = await count('device_secure_check')
   const snChecks = await count('device_sn_check')
   const connections = await count('device_connect')
-  await tab(0)
+  const bindings = await count('bind_check')
+  await returnHome()
   await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
     'data-status',
     'success'
   )
   await expect.poll(() => count('device_connect')).toBe(connections + 1)
   await devicePage()
+  await expect.poll(() => count('bind_check')).toBe(bindings + 2)
   await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
     'data-status',
     'success'
@@ -270,28 +295,31 @@ test('same-device page visits recheck identity and reuse firmware and verificati
   expect(await calls()).toEqual(before)
 })
 
-test('fast navigation while a home identity check is pending cannot expose cached device data', async () => {
+test('fast navigation while a Home identity check is pending preserves the authorized session', async () => {
   await launch()
   await verify()
   await devicePage()
   const firmwareChecks = await count('cos_check_update')
   const secureChecks = await count('device_secure_check')
   const connections = await count('device_connect')
+  const bindings = await count('bind_check')
   await configure({ gate: true, gateMethod: 'device_connect' })
   await tab(0)
   await expect.poll(() => count('device_connect')).toBe(connections + 1)
-  await expect(page.getByTestId('device-verification-card')).not.toHaveAttribute(
+  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
     'data-status',
     'success'
   )
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
   await tab(2)
-  await expect(page.locator('body')).not.toContainText('PAGE-SN-A')
-  await expect(page.getByTestId('device-verification-card')).not.toHaveAttribute(
+  await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
+  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
     'data-status',
     'success'
   )
-  await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
   await configure({ gate: false })
+  await expect.poll(() => count('bind_check')).toBe(bindings + 1)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
   await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
     'data-status',
@@ -643,7 +671,7 @@ test('a genuine device with an inactive SN displays its actual activation status
   await expect(page.getByTestId('secure-check-result')).toContainText('—')
 })
 
-test('explicit firmware checking caches an upgrade that reads its binding code when started after returning', async () => {
+test('cached COS upgrade accepts a click on return and waits for identity before preflight', async () => {
   await launch()
   await devicePage()
   const checked = await count('cos_check_update')
@@ -654,17 +682,32 @@ test('explicit firmware checking caches an upgrade that reads its binding code w
   expect(await count('cos_check_update')).toBe(checked + 1)
   expect(await count('get_sn')).toBe(serialReads)
   await page.screenshot({ path: '/private/tmp/imkey-device-update-available.png' })
-  await tab(0)
-  await devicePage()
-  await expect(page.getByTestId('firmware-upgrade-button')).toBeVisible()
-  expect(await count('cos_check_update')).toBe(checked + 1)
-  expect(await count('cos_update')).toBe(0)
+  await returnHome()
   const beforeUpgrade = (await calls()).length
-  await page.getByTestId('firmware-upgrade-button').click()
+  await configure({ gate: true, gateMethod: 'device_connect' })
+  try {
+    await devicePage()
+    await expect(page.getByTestId('firmware-check-result')).toHaveAttribute(
+      'data-status',
+      'available'
+    )
+    await expect(page.getByTestId('firmware-check-button')).toHaveCount(0)
+    await page.getByTestId('firmware-upgrade-button').click()
+    await expect.poll(async () => (await calls()).slice(beforeUpgrade)).toEqual(['device_connect'])
+    await expect(page.locator('dialog.firmware-progress-dialog')).not.toBeVisible()
+    expect(await count('cos_check_update')).toBe(checked + 1)
+    expect(await count('cos_update')).toBe(0)
+  } finally {
+    await configure({ gate: false })
+  }
   await expect(page.locator('.alert2')).toContainText('Update completed')
   const upgradeCalls = (await calls()).slice(beforeUpgrade)
   const preflight = upgradeCalls.slice(0, upgradeCalls.indexOf('cos_update'))
   expect(preflight).toEqual([
+    // The queued click cannot replace the preflight's own identity check.
+    'device_connect',
+    'get_seid',
+    'bind_check',
     'device_connect',
     'get_seid',
     'bind_check',
@@ -677,7 +720,74 @@ test('explicit firmware checking caches an upgrade that reads its binding code w
     'bind_check',
     'get_upgrade_seid'
   ])
+  expect(await count('cos_update')).toBe(1)
   expect(await count('bind_acquire')).toBe(1)
+})
+
+test('device replacement during reentry drops a queued COS upgrade before any preflight', async () => {
+  await launch({ update: true })
+  await devicePage()
+  await returnHome()
+  const before = (await calls()).length
+  await configure({ gate: true, gateMethod: 'get_seid' })
+  try {
+    await devicePage()
+    await expect
+      .poll(async () => (await calls()).slice(before))
+      .toEqual(['device_connect', 'get_seid'])
+    await page.getByTestId('firmware-upgrade-button').click()
+    await expect(page.locator('dialog.firmware-progress-dialog')).not.toBeVisible()
+  } finally {
+    await configure({ gate: false, seid: 'DEVICE-B', sn: 'PAGE-SN-B' })
+  }
+  await expectChangedNotice()
+  await expect(page.getByTestId('firmware-upgrade-button')).toHaveCount(0)
+  await expect(page.getByTestId('firmware-check-result')).toHaveCount(0)
+  await expect(page.getByTestId('device-info-card')).not.toContainText('PAGE-SN-A')
+  expect((await calls()).slice(before)).toEqual(['device_connect', 'get_seid'])
+  await reconnectWithClearedVerification()
+})
+
+test('an explicit firmware check clicked on reentry updates the cached action once', async () => {
+  await launch()
+  await devicePage()
+  await returnHome()
+  const checks = await count('cos_check_update')
+  const bindings = await count('bind_check')
+  await configure({ gate: true, gateMethod: 'bind_check', update: true })
+  try {
+    await devicePage()
+    await expect.poll(() => count('bind_check')).toBe(bindings + 1)
+    await page.getByTestId('firmware-check-button').click()
+    expect(await count('cos_check_update')).toBe(checks)
+  } finally {
+    await configure({ gate: false })
+  }
+  await expect(page.getByTestId('firmware-upgrade-button')).toBeEnabled()
+  await expect(page.getByTestId('firmware-check-result')).toHaveAttribute(
+    'data-status',
+    'available'
+  )
+  expect(await count('cos_check_update')).toBe(checks + 1)
+  expect(await count('cos_update')).toBe(0)
+})
+
+test('a cached upgrade including Bluetooth still waits for confirmation after reentry', async () => {
+  await launch({ update: true, latestBle: '3.0.04' })
+  await devicePage()
+  await returnHome()
+  const checks = await count('cos_check_update')
+  await configure({ gate: true, gateMethod: 'bind_check' })
+  try {
+    await devicePage()
+    await page.getByTestId('firmware-upgrade-button').click()
+    await expect(page.locator('.alert2')).not.toBeVisible()
+  } finally {
+    await configure({ gate: false })
+  }
+  await expect(page.locator('.alert2 button')).toBeVisible()
+  expect(await count('cos_check_update')).toBe(checks)
+  expect(await count('cos_update')).toBe(0)
 })
 
 test('a failed firmware check stays incomplete until a successful explicit retry is cached', async () => {
@@ -728,7 +838,7 @@ test('firmware checking only reads device identity and versions without binding 
 for (const target of ['home', 'device'] as const) {
   for (const changed of ['identity', 'binding', 'disconnected', 'read-failure'] as const) {
     test(
-      changed + ' on ' + target + ' page reentry never shows the previous verification',
+      changed + ' on ' + target + ' reentry invalidates cached results and pending actions',
       async () => {
         await launch()
         await verify()
@@ -738,7 +848,7 @@ for (const target of ['home', 'device'] as const) {
           'success'
         )
         if (target === 'device') {
-          await tab(0)
+          await returnHome()
           await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
             'data-status',
             'success'
@@ -773,18 +883,19 @@ for (const target of ['home', 'device'] as const) {
         })
         await tab(target === 'home' ? 0 : 2)
         await expect.poll(() => count('device_connect')).toBe(connections + 1)
-        await expect(page.locator('body')).not.toContainText('PAGE-SN-A')
-        await expect(
-          page.locator('[data-testid="device-verification-card"][data-status="success"]')
-        ).toHaveCount(0)
-        await expect(page.getByTestId('secure-check-result')).not.toContainText('2026-10-18')
-        await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+        await expect(page.getByTestId('secure-check-button')).toBeEnabled()
+        // Check both passive invalidation and an operation clicked while rechecking.
+        if (changed === 'identity' || changed === 'disconnected')
+          await page.getByTestId('secure-check-button').click()
         await configure({ gate: false })
         await expect(page.getByRole('dialog')).toBeVisible()
         await expect(page.locator('body')).not.toContainText('PAGE-SN-A')
         await expect(
           page.locator('[data-testid="device-verification-card"][data-status="success"]')
         ).toHaveCount(0)
+        await expect(page.getByTestId('secure-check-result')).not.toContainText('2026-10-18')
+        await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+        expect(await count('device_connect')).toBe(connections + 1)
         expect(await count('cos_check_update')).toBe(firmwareChecks)
         expect(await count('device_secure_check')).toBe(secureChecks)
         expect(await count('device_sn_check')).toBe(snChecks)
@@ -818,18 +929,26 @@ for (const changed of ['identity', 'binding'] as const) {
   const replacement: Control =
     changed === 'identity' ? { seid: 'DEVICE-B', sn: 'PAGE-SN-B' } : { binding: 'unbound' }
 
-  test(`${changed} change on app entry prompts before returning to connection without old verification`, async () => {
+  test(`${changed} change on Apps entry cancels a queued installation and prompts for reconnection`, async () => {
     await launch()
     await verify()
     await devicePage()
     await checkFirmware()
-    await tab(0)
+    await returnHome()
     const appReads = await count('check_update')
     const firmwareChecks = await count('cos_check_update')
     const connections = await count('device_connect')
-    await configure(replacement)
-    await tab(1)
+    await configure({ gate: true, gateMethod: 'device_connect' })
+    try {
+      await tab(1)
+      await expect.poll(() => count('device_connect')).toBe(connections + 1)
+      await page.locator('.appItem a').last().click()
+      expect(await count('app_download')).toBe(0)
+    } finally {
+      await configure({ gate: false, ...replacement })
+    }
     await expectChangedNotice()
+    await expect(page.locator('.appItem')).toHaveCount(0)
     expect(await count('check_update')).toBe(appReads)
     expect(await count('cos_check_update')).toBe(firmwareChecks)
     expect(await count('app_download')).toBe(0)
@@ -855,9 +974,11 @@ for (const changed of ['identity', 'binding'] as const) {
     await verify()
     await devicePage()
     await expect(page.getByTestId('firmware-upgrade-button')).toBeEnabled()
-    await tab(0)
+    await returnHome()
+    const bindings = await count('bind_check')
     await devicePage()
     await expect(page.getByTestId('firmware-upgrade-button')).toBeEnabled()
+    await expect.poll(() => count('bind_check')).toBe(bindings + 1)
     const upgrades = await count('cos_update')
     await configure(replacement)
     await page.getByTestId('firmware-upgrade-button').click()
@@ -1037,6 +1158,8 @@ test('Apps reuses the displayed firmware check but does not start an available u
     'data-status',
     'available'
   )
+  await expect(page.getByTestId('firmware-upgrade-button')).toBeEnabled()
+  await expect(page.getByTestId('firmware-check-button')).toHaveCount(0)
   expect(await count('cos_check_update')).toBe(checks + 1)
   const reads = await count('get_firmware_version')
   await tab(1)
@@ -1050,6 +1173,13 @@ test('Apps reuses the displayed firmware check but does not start an available u
   expect(await count('cos_update')).toBe(0)
   expect(await count('cos_check_update')).toBe(checks + 2)
   expect(await count('get_firmware_version')).toBe(reads)
+  await devicePage()
+  await expect(page.getByTestId('firmware-upgrade-button')).toBeEnabled()
+  await expect(page.getByTestId('firmware-check-button')).toHaveCount(0)
+  await expect(page.locator('.device-page-info .identity-refresh')).toHaveCount(0)
+  await expect(page.getByTestId('firmware-upgrade-button')).toBeEnabled()
+  expect(await count('cos_check_update')).toBe(checks + 2)
+  expect(await count('cos_update')).toBe(0)
 })
 
 test('a Device firmware check is reused by Apps and remains current after installation', async () => {

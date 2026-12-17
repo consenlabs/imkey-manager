@@ -49,7 +49,7 @@ const showUpdateStatus = computed(
 )
 const { progress, softOldVersionData, softNewVersionData, softUpdateInfo } = toRefs(updater.state)
 const { copyText, exportBindCode } = settings
-const { changeCode, isShowalert, updateFirmware } = settings.firmware
+const { changeCode, updateFirmware } = settings.firmware
 defineExpose({ checkSoftUpdate })
 </script>
 <template>
@@ -68,7 +68,9 @@ defineExpose({ checkSoftUpdate })
       :checking-update="checkingUpdate"
       :firmware-checked="settings.state.firmwareChecked"
       :initializing="initializing"
-      :auto-checking="autoChecking"
+      :auto-checking="autoChecking || settings.state.awaitingIdentity"
+      :refreshing="settings.state.refreshing"
+      :awaiting-identity="settings.state.awaitingIdentity"
       :upgrading="busy"
       :identity-checking="verification.state.identityChecking"
       :unavailable="settings.state.deviceUnavailable"
@@ -81,7 +83,7 @@ defineExpose({ checkSoftUpdate })
           : firmwareConfirmation.status.value
       "
       :confirmation-error="confirmationError"
-      @is-showalert="!busy && !autoChecking && isShowalert()"
+      @is-showalert="!busy && !autoChecking && settings.requestUpgrade()"
       @copy-text="copyText"
       @export-bind-code="!busy && !autoChecking && exportBindCode()"
       @check-update="!busy && !autoChecking && settings.checkUpdate()"
@@ -106,10 +108,11 @@ defineExpose({ checkSoftUpdate })
     </div>
     <DeviceVerificationCard
       variant="device"
+      :refreshing="initializing && device.canEnterHome"
       :status="
         settings.state.deviceUnavailable ||
         settings.state.recoveryIdentityUnbound ||
-        initializing ||
+        (initializing && !device.canEnterHome) ||
         verification.state.identityChecking
           ? 'idle'
           : verification.state.status
@@ -121,6 +124,7 @@ defineExpose({ checkSoftUpdate })
         settings.state.recoveryIdentityUnbound ||
         initializing ||
         autoChecking ||
+        settings.state.awaitingIdentity ||
         verification.state.identityChecking ||
         busy
       "

@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type { DeviceResult } from '../../src/shared/deviceContract'
 import { useHomeDeviceIdentity } from '../../src/renderer/composables/useHomeDeviceIdentity'
+import { useSecureCheck } from '../../src/renderer/composables/useSecureCheck'
 import { createDeviceOperation } from '../../src/renderer/composables/useDeviceOperation'
 import { useDeviceStore } from '../../src/renderer/store/device'
 
@@ -47,7 +48,84 @@ beforeEach(() => {
   mocks.mounted.length = mocks.unmounted.length = 0
 })
 
-it('hides the cached result until the same connected and bound device is confirmed', async () => {
+function authorizeHome() {
+  const device = useDeviceStore()
+  expect(
+    device.authorizeHome(device.sessionId, device.connectedSeid, {
+      isSuccess: true,
+      result: 'xpub-ready'
+    })
+  ).toBe(true)
+}
+
+function mountHome() {
+  const identity = useHomeDeviceIdentity()
+  mocks.mounted.splice(0).forEach(callback => callback())
+  return identity
+}
+
+it('reuses the wallet identity on first home entry only, even after in-session reauthorization', async () => {
+  authorizeHome()
+  const first = mountHome()
+  expect(first.ready.value).toBe(true)
+  expect(first.checking.value).toBe(false)
+  await Promise.resolve()
+  expect(mocks.call).not.toHaveBeenCalled()
+  mocks.unmounted.splice(0).forEach(callback => callback())
+
+  authorizeHome()
+  const second = mountHome()
+  expect(second.ready.value).toBe(true)
+  expect(second.checking.value).toBe(true)
+  await vi.waitFor(() => expect(second.checking.value).toBe(false))
+  expect(mocks.call.mock.calls.map(([method]) => method)).toEqual([
+    'connectDevice',
+    'getSeid',
+    'deviceBindCheck'
+  ])
+  expect(second.ready.value).toBe(true)
+  expect(useDeviceStore().verification.status).toBe('success')
+})
+
+it('reuses the connection check again only after a new session has been authorized', () => {
+  const device = useDeviceStore()
+  authorizeHome()
+  mountHome()
+  mocks.unmounted.splice(0).forEach(callback => callback())
+  device.invalidateDeviceData()
+  device.identityReady = true
+  authorizeHome()
+  const next = mountHome()
+  expect(next.ready.value).toBe(true)
+  expect(next.checking.value).toBe(false)
+  expect(device.verification.status).toBe('idle')
+})
+
+it('drops a verification queued during a background check if the connected device changed', async () => {
+  authorizeHome()
+  mountHome()
+  mocks.unmounted.splice(0).forEach(callback => callback())
+  let finish!: (value: DeviceResult) => void
+  mocks.call.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
+  const home = mountHome()
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  expect(home.ready.value).toBe(true)
+  expect(home.checking.value).toBe(true)
+  expect(useDeviceStore().verification.status).toBe('success')
+  const check = useSecureCheck()
+  const pending = check.check()
+  expect(check.state.status).toBe('checking')
+  seid = 'SEID-B'
+  finish({ isSuccess: true, result: 'success' })
+  await pending
+  expect(home.ready.value).toBe(false)
+  expect(check.state.status).toBe('idle')
+  expect(useDeviceStore().canEnterHome).toBe(false)
+  expect(mocks.call.mock.calls.map(([method]) => method)).toEqual(['connectDevice', 'getSeid'])
+  expect(mocks.offer).toHaveBeenCalledOnce()
+})
+
+it('hides cached results without authorization until the connected device is confirmed', async () => {
   let finish!: (value: DeviceResult) => void
   mocks.call.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
   const identity = useHomeDeviceIdentity()

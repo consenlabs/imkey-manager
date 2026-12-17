@@ -27,6 +27,8 @@ export function useSettings() {
     copyTooltipDisabled: false,
     checkingUpdate: false,
     autoChecking: false,
+    refreshing: false,
+    awaitingIdentity: false,
     firmwareChecked: false,
     recoveryIdentityUnbound: false,
     deviceUnavailable: false,
@@ -136,9 +138,37 @@ export function useSettings() {
       updateAvailable: false
     }
   }
-  // A cached SEID describes the last session, not necessarily the device now
-  // attached. Hide cached data synchronously until this visit verifies it.
-  let entryCache = usableCachedInfo()
+  // A snapshot can populate the page, but cannot authorize a device operation.
+  const snapshot =
+    device.canEnterHome &&
+    !device.identityChecking &&
+    !firmware.pendingRecoveryOptions() &&
+    usableCachedInfo()
+  if (snapshot) {
+    restoreCachedInfo(snapshot)
+    state.initializing = false
+  }
+  let entryRefresh: Promise<void> | undefined
+
+  function afterRefresh(action: () => void | Promise<unknown>) {
+    if (state.awaitingIdentity || firmware.state.busy || state.deviceUnavailable) return
+    if (!entryRefresh) return action()
+    const sessionId = device.sessionId
+    state.awaitingIdentity = true
+    return entryRefresh.then(() => {
+      state.awaitingIdentity = false
+      if (
+        !operation.active() ||
+        device.sessionId !== sessionId ||
+        !device.canEnterHome ||
+        state.deviceUnavailable ||
+        firmware.state.busy ||
+        !usableCachedInfo()
+      )
+        return
+      return action()
+    })
+  }
 
   async function initialize(force = false, reuseInfo = false) {
     const sessionId = device.sessionId
@@ -281,15 +311,12 @@ export function useSettings() {
   function runInitialization(force: boolean) {
     if (!active || !operation.active() || loading || firmware.state.busy) return
     const cached =
-      !force &&
-      !state.deviceUnavailable &&
-      !firmware.pendingRecoveryOptions() &&
-      (entryCache || usableCachedInfo())
-    entryCache = undefined
+      !force && !state.deviceUnavailable && !firmware.pendingRecoveryOptions() && usableCachedInfo()
     const sessionId = device.sessionId
     loading = true
-    state.autoChecking = !force
-    if (!force) state.initializing = true
+    state.refreshing = Boolean(cached && device.canEnterHome && !device.identityChecking)
+    state.autoChecking = !force && !state.refreshing
+    if (!force) state.initializing = !state.refreshing
     if (state.status === 2) {
       state.initializing = true
       state.status = 1
@@ -297,6 +324,7 @@ export function useSettings() {
     state.checkingUpdate = force
     return operation
       .run(async () => {
+        if (device.sessionId !== sessionId) return
         if (!force && cached) {
           const connected = await refreshDeviceIdentity(callDevice, device, operation.active, {
             hideCachedData: false,
@@ -316,7 +344,11 @@ export function useSettings() {
           // invalidated it while this visit was waiting for its turn.
           const currentCache = usableCachedInfo()
           if (currentCache) restoreCachedInfo(currentCache)
-          else await initialize(false)
+          else {
+            state.initializing = true
+            state.autoChecking = true
+            await initialize(false)
+          }
         } else await initialize(force)
         if (
           !force &&
@@ -330,6 +362,7 @@ export function useSettings() {
           !firmware.pendingRecoveryOptions()
         ) {
           state.initializing = false
+          state.autoChecking = true
           state.checkingUpdate = true
           // Only reuse metadata freshly read in this operation. An expired
           // cached result needs fresh device versions before comparison.
@@ -343,20 +376,37 @@ export function useSettings() {
       }, 'initialize')
       .finally(() => {
         loading = false
+        state.refreshing = false
+        entryRefresh = undefined
         state.checkingUpdate = false
         state.autoChecking = false
         state.initializing = false
       })
   }
   async function init() {
-    await runInitialization(false)
+    const initialization = runInitialization(false)
+    if (initialization && state.refreshing) entryRefresh = initialization
+    await initialization
   }
   function checkUpdate() {
-    return runInitialization(true)
+    return afterRefresh(() => runInitialization(true))
   }
   function exportBindCode() {
     if (state.initializing || state.autoChecking) return
-    return operation.run(exportBindCodeWithinOperation)
+    return afterRefresh(() => operation.run(exportBindCodeWithinOperation))
+  }
+  function requestUpgrade() {
+    const check = device.firmwareInfo
+    return afterRefresh(() => {
+      if (
+        state.firmwareChecked &&
+        firmware.state.isCosUpdate &&
+        device.firmwareInfo === check &&
+        !state.initializing &&
+        !state.checkingUpdate
+      )
+        firmware.isShowalert()
+    })
   }
   onMounted(() => {
     void init()
@@ -381,5 +431,14 @@ export function useSettings() {
     active = false
     clearTimeout(copyTimer)
   })
-  return { state, firmware, secureCheck, copyText, exportBindCode, init, checkUpdate }
+  return {
+    state,
+    firmware,
+    secureCheck,
+    copyText: () => afterRefresh(copyText),
+    exportBindCode,
+    init,
+    checkUpdate,
+    requestUpgrade
+  }
 }

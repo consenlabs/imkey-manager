@@ -12,6 +12,8 @@ defineProps<{
   identityChecking?: boolean
   initializing?: boolean
   autoChecking?: boolean
+  refreshing?: boolean
+  awaitingIdentity?: boolean
   upgrading?: boolean
   unavailable?: boolean
   confirmationStatus?: 'none' | 'pending' | 'unavailable'
@@ -30,7 +32,18 @@ const emit = defineEmits<{
   <section class="device-page-info">
     <h2>{{ $t('m.devicePages.device') }}</h2>
     <p class="device-page-subtitle">{{ $t('m.devicePages.device_subtitle') }}</p>
-    <h3>{{ $t('m.devicePages.device_information') }}</h3>
+    <h3>
+      {{ $t('m.devicePages.device_information') }}
+      <span v-if="refreshing" class="identity-refresh" role="status">
+        {{
+          $t(
+            awaitingIdentity
+              ? 'm.imKeyManager.setup_checking_device'
+              : 'm.devicePages.cached_device'
+          )
+        }}
+      </span>
+    </h3>
     <div class="equipmentBox device-info-card" data-testid="device-info-card">
       <div class="device-info-header">
         <span class="device-model">imKey Pro</span>
@@ -178,6 +191,7 @@ const emit = defineEmits<{
           type="button"
           data-testid="firmware-confirmation-button"
           :disabled="
+            refreshing ||
             initializing ||
             autoChecking ||
             identityChecking ||
@@ -220,6 +234,12 @@ const emit = defineEmits<{
   font-weight: 500;
   line-height: 22px;
   color: #111;
+}
+.identity-refresh {
+  margin-left: 12px;
+  font-size: 13px;
+  font-weight: 400;
+  color: #73758b;
 }
 .device-page-info .device-info-card {
   box-sizing: border-box;

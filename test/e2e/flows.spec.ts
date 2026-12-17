@@ -312,7 +312,8 @@ test('initialization queues the first click and duplicate connection clicks run 
   await expect(page.locator('.homeBox')).toBeVisible()
   await expect(page.getByTestId('secure-check-button')).toBeEnabled()
   const methods = await calls()
-  // One connection flow plus the home page's separate identity confirmation.
-  expect(methods.filter(method => method === 'device_connect')).toHaveLength(2)
+  // The initial Home render consumes the identity confirmed by this single connection.
+  expect(methods.filter(method => method === 'device_connect')).toHaveLength(1)
+  expect(methods.slice(-3)).toEqual(['bind_check', 'btc_get_xpub', 'get_seid'])
   await screenshot('connection-double-click')
 })

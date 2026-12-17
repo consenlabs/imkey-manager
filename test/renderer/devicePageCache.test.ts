@@ -100,7 +100,7 @@ it('confirms device identity on reentry before restoring the cached firmware res
   expect(count('exportBindCode')).toBe(0)
 })
 
-it('keeps cached device data hidden until the binding check finishes', async () => {
+it('shows authorized device data immediately while the binding check runs', async () => {
   const first = useSettings()
   await first.init()
   useDeviceStore().verification = {
@@ -128,7 +128,13 @@ it('keeps cached device data hidden until the binding check finishes', async () 
   const second = useSettings()
   const pending = second.init()
   await vi.waitFor(() => expect(release).toBeTypeOf('function'))
-  expect(second.state).toMatchObject({ SN: '', initializing: true, firmwareChecked: false })
+  expect(second.state).toMatchObject({
+    SN: 'SN-SEID-A',
+    initializing: false,
+    firmwareChecked: true,
+    refreshing: true,
+    autoChecking: false
+  })
   expect(useDeviceStore().identityReady).toBe(true)
   expect(device.canEnterHome).toBe(true)
   release({ isSuccess: true, result: 'bound_this' })
@@ -140,6 +146,77 @@ it('keeps cached device data hidden until the binding check finishes', async () 
   })
   expect(useDeviceStore().verification.status).toBe('success')
   expect(count('cosCheckUpdate')).toBe(1)
+})
+
+it.each(['same', 'changed', 'unbound', 'disconnected', 'disposed'] as const)(
+  'keeps the COS upgrade visible and gates the queued click on reentry: %s',
+  async outcome => {
+    latestFirmware = '1.1.0'
+    await useSettings().init()
+    const device = useDeviceStore()
+    device.authorizeHome(device.sessionId, seid, { isSuccess: true, result: 'xpub-ready' })
+    const page = useSettings()
+    const upgrade = vi.spyOn(page.firmware, 'isShowalert').mockImplementation(() => {})
+    const normal = mocks.call.getMockImplementation()!
+    let release!: (value: DeviceResult) => void
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = resolve
+        })
+    )
+    const checking = page.init()
+    expect(page.state).toMatchObject({
+      initializing: false,
+      firmwareChecked: true,
+      autoChecking: false
+    })
+    expect(page.firmware.state.isCosUpdate).toBe(true)
+    const click = page.requestUpgrade()
+    expect(page.state.awaitingIdentity).toBe(true)
+    expect(page.requestUpgrade()).toBeUndefined()
+    expect(page.exportBindCode()).toBeUndefined()
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(upgrade).not.toHaveBeenCalled()
+    if (outcome === 'changed') seid = 'SEID-B'
+    if (outcome === 'unbound')
+      mocks.call.mockImplementation(async method =>
+        method === 'deviceBindCheck' ? { isSuccess: true, result: 'unbound' } : normal(method)
+      )
+    if (outcome === 'disposed') mocks.unmounted.forEach(callback => callback())
+    release(
+      outcome === 'disconnected'
+        ? { isSuccess: false, result: 'device_not_connected' }
+        : await normal('connectDevice')
+    )
+    await Promise.all([checking, click])
+    expect(upgrade).toHaveBeenCalledTimes(outcome === 'same' ? 1 : 0)
+    expect(page.state.awaitingIdentity).toBe(false)
+    if (outcome !== 'same' && outcome !== 'disposed') {
+      expect(device.canEnterHome).toBe(false)
+      expect(page.state.SN).toBe('')
+      expect(page.state.firmwareChecked).toBe(false)
+    }
+    expect(count('cosCheckUpdate')).toBe(1)
+    expect(count('cosUpdate')).toBe(0)
+    expect(count('exportBindCode')).toBe(0)
+  }
+)
+
+it('honors a manual check clicked during reentry and displays its new COS result', async () => {
+  await useSettings().init()
+  const device = useDeviceStore()
+  device.authorizeHome(device.sessionId, seid, { isSuccess: true, result: 'xpub-ready' })
+  latestFirmware = '1.1.0'
+  const page = useSettings()
+  const pending = page.init()
+  expect(page.firmware.state.isCosUpdate).toBe(false)
+  const click = page.checkUpdate()
+  expect(page.checkUpdate()).toBeUndefined()
+  await Promise.all([pending, click])
+  expect(count('cosCheckUpdate')).toBe(2)
+  expect(page.state.firmwareChecked).toBe(true)
+  expect(page.firmware.state.isCosUpdate).toBe(true)
 })
 
 it('reads and reuses device information while offline without contacting the update service', async () => {

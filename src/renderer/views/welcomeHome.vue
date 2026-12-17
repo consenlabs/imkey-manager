@@ -78,7 +78,8 @@ async function copySupportEmail() {
       :status="identity.ready.value ? secureCheck.state.status : 'idle'"
       :activation-status="identity.ready.value ? secureCheck.state.activationStatus : null"
       :activated-at="identity.ready.value ? secureCheck.state.activatedAt : null"
-      :disabled="!identity.ready.value || identity.checking.value"
+      :disabled="!identity.ready.value"
+      :refreshing="identity.checking.value && identity.ready.value"
       @verify="secureCheck.check"
       @details="router.push('/home/setting')"
     />
