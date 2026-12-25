@@ -6,9 +6,14 @@ import { useDeviceStore } from '../store'
 import { useDeviceRecovery } from './useDeviceRecovery'
 import { refreshDeviceIdentity } from './deviceIdentity'
 
-export function useSecureCheck(
-  options: { scope?: DeviceOperation; confirming?: () => boolean } = {}
-) {
+interface SecureCheckOptions {
+  scope?: DeviceOperation
+  confirming?: () => boolean
+  ready?: () => boolean
+  beforeRetry?: () => Promise<boolean>
+}
+
+export function useSecureCheck(options: SecureCheckOptions = {}) {
   const scope = options.scope || useDeviceOperation()
   const call = scope.call
   const device = useDeviceStore()
@@ -16,28 +21,34 @@ export function useSecureCheck(
   let ownedRevision: number | undefined
   // Keep the last result in the session, but never attribute it to an unconfirmed device.
   const confirming = () => device.identityChecking || (options.confirming?.() ?? false)
+  const ready = () => !confirming() && (options.ready?.() ?? true)
   const state = reactive({
     get confirming() {
       return confirming()
     },
     get status() {
-      return confirming() ? 'idle' : device.verification.status
+      return ready() ? device.verification.status : 'idle'
     },
     get errorInfo() {
       return device.verification.errorInfo
     },
     get activationStatus() {
-      return confirming() ? null : device.verification.activationStatus
+      return ready() ? device.verification.activationStatus : null
     },
     get activatedAt() {
-      return confirming() ? null : device.verification.activatedAt
+      return ready() ? device.verification.activatedAt : null
     },
     get identityChecking() {
       return device.identityChecking
     }
   })
 
-  function fail(error: unknown, retry: () => Promise<unknown> = async () => check()) {
+  async function retry() {
+    if (options.beforeRetry && !(await options.beforeRetry())) return
+    return check()
+  }
+
+  function fail(error: unknown) {
     if (!scope.active()) return
     device.clearVerification()
     device.verification.errorInfo = operationError(error)
@@ -48,7 +59,7 @@ export function useSecureCheck(
   }
 
   function check() {
-    if (!scope.active() || confirming() || device.verification.status === 'checking') return
+    if (!scope.active() || !ready() || device.verification.status === 'checking') return
     device.clearVerification()
     ownedRevision = device.verificationRevision
     const revision = ownedRevision

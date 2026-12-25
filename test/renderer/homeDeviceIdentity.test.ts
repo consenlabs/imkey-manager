@@ -2,7 +2,6 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type { DeviceResult } from '../../src/shared/deviceContract'
 import { useHomeDeviceIdentity } from '../../src/renderer/composables/useHomeDeviceIdentity'
-import { useSecureCheck } from '../../src/renderer/composables/useSecureCheck'
 import { createDeviceOperation } from '../../src/renderer/composables/useDeviceOperation'
 import { useDeviceStore } from '../../src/renderer/store/device'
 
@@ -42,6 +41,11 @@ beforeEach(() => {
   mocks.call.mockReset().mockImplementation(async method => {
     if (method === 'getSeid') return { isSuccess: true, result: seid }
     if (method === 'deviceBindCheck') return { isSuccess: true, result: binding }
+    if (method === 'deviceSnCheck')
+      return {
+        isSuccess: true,
+        result: { snCheckResult: true, isActivate: true, activateTime: '2026-01-01' }
+      }
     return { isSuccess: true, result: 'success' }
   })
   mocks.offer.mockReset()
@@ -75,7 +79,7 @@ it('reuses the wallet identity on first home entry only, even after in-session r
 
   authorizeHome()
   const second = mountHome()
-  const card = useSecureCheck({ confirming: () => !second.ready.value })
+  const card = second.secureCheck
   expect(second.ready.value).toBe(false)
   expect(second.checking.value).toBe(true)
   expect(card.state).toMatchObject({
@@ -124,7 +128,7 @@ it('withholds the Home result throughout a delayed connection to a replacement d
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
   expect(home.ready.value).toBe(false)
   expect(home.checking.value).toBe(true)
-  const check = useSecureCheck({ confirming: () => !home.ready.value })
+  const check = home.secureCheck
   expect(check.state).toMatchObject({
     confirming: true,
     status: 'idle',
@@ -188,6 +192,84 @@ it('can retry a failed identity check without automatically checking authenticit
   await identity.confirm()
   expect(identity.ready.value).toBe(true)
   expect(mocks.call.mock.calls.map(([method]) => method)).not.toContain('checkDevice')
+})
+
+const identityCalls = ['connectDevice', 'getSeid', 'deviceBindCheck']
+const verificationCalls = [...identityCalls, 'checkDevice', 'deviceSnCheck', ...identityCalls]
+
+async function disconnectDuringVerification() {
+  authorizeHome()
+  const home = mountHome()
+  mocks.call.mockResolvedValueOnce({ isSuccess: false, result: 'device_not_connected' })
+  await home.secureCheck.check()
+  expect(mocks.call.mock.calls).toEqual([['connectDevice', undefined, expect.any(Object)]])
+  expect(home.ready.value).toBe(false)
+  expect(home.secureCheck.state).toMatchObject({
+    confirming: false,
+    status: 'idle',
+    activationStatus: null,
+    activatedAt: null
+  })
+  expect(home.secureCheck.check()).toBeUndefined()
+  expect(mocks.offer).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ result: 'device_not_connected' }),
+    expect.any(Function),
+    { reconnectOnly: false }
+  )
+  mocks.call.mockClear()
+  return { home, retry: mocks.offer.mock.calls[0][1] as () => Promise<void> }
+}
+
+it('reconnects and confirms binding before resuming explicit Home verification on retry', async () => {
+  const { home, retry } = await disconnectDuringVerification()
+  const pending = retry()
+  expect(home.secureCheck.state.confirming).toBe(true)
+  await pending
+  expect(mocks.call.mock.calls.map(([method]) => method)).toEqual([
+    ...identityCalls,
+    ...verificationCalls
+  ])
+  expect(home.ready.value).toBe(true)
+  expect(home.secureCheck.state).toMatchObject({
+    confirming: false,
+    status: 'success',
+    activationStatus: true,
+    activatedAt: '2026-01-01'
+  })
+  expect(useDeviceStore().canEnterHome).toBe(false)
+})
+
+it.each(['replacement', 'unbound'])('stops a Home verification retry on %s', async change => {
+  const { home, retry } = await disconnectDuringVerification()
+  if (change === 'replacement') seid = 'SEID-B'
+  else binding = 'unbound'
+  await retry()
+  expect(home.ready.value).toBe(false)
+  expect(home.secureCheck.state.confirming).toBe(false)
+  expect(mocks.call.mock.calls.map(([method]) => method)).toEqual(
+    change === 'replacement' ? ['connectDevice', 'getSeid'] : identityCalls
+  )
+  expect(mocks.offer).toHaveBeenLastCalledWith(
+    expect.objectContaining({ result: 'device_session_changed' }),
+    expect.any(Function)
+  )
+})
+
+it('retries a failed authenticity result without an extra identity round trip', async () => {
+  authorizeHome()
+  const home = mountHome()
+  const normal = mocks.call.getMockImplementation()!
+  mocks.call.mockImplementation(async method =>
+    method === 'checkDevice'
+      ? { isSuccess: false, result: 'imkey_tsm_device_illegal' }
+      : normal(method)
+  )
+  await home.secureCheck.check()
+  expect(home.ready.value).toBe(true)
+  mocks.call.mockClear().mockImplementation(normal)
+  await mocks.offer.mock.calls[0][1]()
+  expect(mocks.call.mock.calls.map(([method]) => method)).toEqual(verificationCalls)
+  expect(home.secureCheck.state.status).toBe('success')
 })
 
 it('does not perform a queued check or leave global checking state on unmount', async () => {

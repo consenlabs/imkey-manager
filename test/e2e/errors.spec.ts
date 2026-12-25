@@ -425,6 +425,11 @@ for (const start of ['home', 'device']) {
           updater.emit('download-progress', { percent: 25 })
         })
       updater.quitAndInstall = () => installs++
+      if (updater.nativeUpdater) {
+        const native = updater.nativeUpdater
+        native.checkForUpdates = () => native.emit('update-downloaded')
+        native.quitAndInstall = updater.quitAndInstall
+      }
       return { finish: () => finish(), installs: () => installs }
     })
     const progress = page.locator('.status5AlertBox .el-progress')
@@ -563,28 +568,39 @@ test('a late native install error lets the device page download again and retry'
       .createRequire(app.getAppPath() + '/package.json')
     const updater = require('electron-updater').autoUpdater
     let downloads = 0
-    let installs = 0
+    let attempts = 0
+    let completed = 0
     updater.downloadUpdate = async () => {
       downloads++
       updater.emit('update-downloaded', { version: '2.2.1' })
     }
-    updater.quitAndInstall = () => installs++
+    const native = updater.nativeUpdater
+    if (native) {
+      native.checkForUpdates = () => {
+        if (++attempts === 2) native.emit('update-downloaded')
+      }
+      native.quitAndInstall = () => completed++
+    } else {
+      updater.quitAndInstall = () => {
+        if (++attempts === 2) completed++
+      }
+    }
     return {
-      counts: () => ({ downloads, installs }),
-      fail: () => updater.emit('error', new Error('Native installer unavailable'))
+      counts: () => ({ downloads, attempts, completed }),
+      fail: () => (native ?? updater).emit('error', new Error('Native installer unavailable'))
     }
   })
   const counts = () => installer.evaluate(mock => mock.counts())
   await backgroundCheck('update-available')
   await page.locator('.tip6 button').click()
   await page.locator('.updateNow').click()
-  await expect.poll(counts).toEqual({ downloads: 1, installs: 1 })
+  await expect.poll(counts).toEqual({ downloads: 1, attempts: 1, completed: 0 })
   await installer.evaluate(mock => mock.fail())
   await expect(page.locator('.status4AlertBox .operation-error')).toContainText(
     'Native installer unavailable'
   )
   await page.locator('.updateNow').click()
-  await expect.poll(counts).toEqual({ downloads: 2, installs: 2 })
+  await expect.poll(counts).toEqual({ downloads: 2, attempts: 2, completed: 1 })
   await expect(page.locator('.status5AlertBox')).toBeVisible()
   await expect(page.locator('.status5AlertBox a, .operation-error')).toHaveCount(0)
 })

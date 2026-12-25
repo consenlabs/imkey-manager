@@ -46,6 +46,11 @@ beforeEach(() => {
     if (method === 'deviceBindCheck') return { isSuccess: true, result: 'bound_this' }
     if (method === 'exportBindCode') return { isSuccess: true, result: 'test-binding-code' }
     if (method === 'getSn') return { isSuccess: true, result: `SN-${seid}` }
+    if (method === 'deviceSnCheck')
+      return {
+        isSuccess: true,
+        result: { snCheckResult: true, isActivate: true, activateTime: '2026-01-01' }
+      }
     if (method === 'getFirmwareVersion') return { isSuccess: true, result: firmwareVersion }
     if (method === 'getBleVersion') return { isSuccess: true, result: bleVersion }
     if (method === 'cosCheckUpdate')
@@ -612,6 +617,32 @@ it('keeps the page after a manual offline failure and offers an explicit retry',
   expect(settings.firmware.state.cosUpdateStatus).toBe('0')
   expect(settings.state.errorInfo).toBe('')
 })
+
+it.each(['same', 'replacement'])(
+  'restores the device page only for the %s device on verification retry',
+  async change => {
+    const settings = useSettings()
+    await settings.init()
+    mocks.call.mockResolvedValueOnce({ isSuccess: false, result: 'device_not_connected' })
+    await settings.secureCheck.check()
+    expect(settings.state).toMatchObject({ deviceUnavailable: true, SN: '' })
+    expect(settings.secureCheck.state).toMatchObject({ confirming: false, status: 'idle' })
+    if (change === 'replacement') seid = 'SEID-B'
+    mocks.call.mockClear()
+    await mocks.offer.mock.calls[0][1]()
+    if (change === 'replacement') {
+      expect(mocks.call.mock.calls.map(([method]) => method)).toEqual(['connectDevice', 'getSeid'])
+      expect(settings.state.deviceUnavailable).toBe(true)
+      expect(settings.secureCheck.state.status).toBe('idle')
+      return
+    }
+    expect(settings.state).toMatchObject({ deviceUnavailable: false, SN: 'SN-SEID-A', status: 1 })
+    expect(settings.secureCheck.state.status).toBe('success')
+    expect(count('getSn')).toBe(1)
+    expect(count('checkDevice')).toBe(1)
+    expect(count('deviceSnCheck')).toBe(1)
+  }
+)
 
 it('clears visible device details when explicit verification detects a replacement', async () => {
   const settings = useSettings()

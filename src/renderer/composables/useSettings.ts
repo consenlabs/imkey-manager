@@ -34,9 +34,16 @@ export function useSettings() {
     errorInfo: '',
     errorStage: ''
   })
+  const verificationReady = () =>
+    device.identityReady && !state.deviceUnavailable && !state.recoveryIdentityUnbound
   const secureCheck = useSecureCheck({
     scope: operation,
-    confirming: () => state.refreshing || state.initializing || state.awaitingIdentity
+    confirming: () => state.refreshing || state.initializing || state.awaitingIdentity,
+    ready: verificationReady,
+    beforeRetry: async () => {
+      if (state.deviceUnavailable) await init()
+      return verificationReady() && !firmware.state.busy
+    }
   })
   let active = true
   let loading = false

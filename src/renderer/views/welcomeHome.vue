@@ -2,7 +2,6 @@
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { useSecureCheck } from '../composables/useSecureCheck'
 import { useHomeDeviceIdentity } from '../composables/useHomeDeviceIdentity'
 import DeviceVerificationCard from '../components/device/DeviceVerificationCard.vue'
 import imkeyMark from '../assets/device-pages/imkey-mark.svg'
@@ -18,7 +17,7 @@ import supportIcon from '../assets/device-pages/support.svg'
 import copyIcon from '../assets/device-pages/copy.svg'
 
 const identity = useHomeDeviceIdentity()
-const secureCheck = useSecureCheck({ confirming: () => !identity.ready.value })
+const { secureCheck } = identity
 const router = useRouter()
 const { t } = useI18n()
 const shortcuts = [
@@ -79,6 +78,7 @@ async function copySupportEmail() {
       :activation-status="secureCheck.state.activationStatus"
       :activated-at="secureCheck.state.activatedAt"
       :confirming="secureCheck.state.confirming"
+      :disabled="!identity.ready.value"
       @verify="secureCheck.check"
       @details="router.push('/home/setting')"
     />

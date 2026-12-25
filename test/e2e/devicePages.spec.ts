@@ -625,6 +625,99 @@ test('a failed explicit firmware refresh preserves device and verification data 
   expect(await count('get_sn')).toBe(serialReads)
 })
 
+async function disconnectDuringVerification(target: 'home' | 'device') {
+  await launch()
+  if (target === 'device') await devicePage()
+  await configure({
+    fault: {
+      id: 'verification-disconnect',
+      method: 'device_connect',
+      error: 'device_not_connected'
+    }
+  })
+  const before = (await calls()).length
+  await page.getByTestId('secure-check-button').click()
+  const retry = page.getByRole('dialog').getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  expect((await calls()).slice(before)).toEqual(['device_connect'])
+  await expectVerificationHidden()
+  await expect(page.getByTestId('device-verification-card')).not.toContainText('Confirming device…')
+  if (target === 'device') await expect(page.getByTestId('device-page-error')).toBeVisible()
+  return retry
+}
+
+test('closing the home verification recovery dialog leaves the disconnected card idle', async () => {
+  await disconnectDuringVerification('home')
+  const before = (await calls()).length
+  await closeError()
+  await expectVerificationHidden()
+  const card = page.getByTestId('device-verification-card')
+  await expect(card.getByRole('status')).toHaveCount(0)
+  await expect(card).toHaveAttribute('aria-busy', 'false')
+  expect((await calls()).slice(before)).toEqual([])
+})
+
+for (const target of ['home', 'device'] as const) {
+  test(`${target} verification recovery confirms binding before resuming on the same device`, async () => {
+    const retry = await disconnectDuringVerification(target)
+    const before = (await calls()).length
+    await configure({ gate: true, gateMethod: 'bind_check' })
+    try {
+      await retry.click()
+      await expect
+        .poll(async () => (await calls()).slice(before))
+        .toEqual(['device_connect', 'get_seid', 'bind_check'])
+      await expectConfirmingDevice()
+    } finally {
+      await configure({ gate: false })
+    }
+    await expectVerificationRestored()
+    expect(await count('device_secure_check')).toBe(1)
+    expect(await count('device_sn_check')).toBe(1)
+    if (target === 'device') {
+      await expect(page.getByTestId('device-page-error')).toHaveCount(0)
+      await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
+      await expect(page.getByTestId('firmware-check-button')).toBeEnabled()
+      await expect(page.locator('.exportBindCode')).toBeEnabled()
+    }
+  })
+
+  test(`${target} verification recovery redirects a replacement device without verifying it`, async () => {
+    const retry = await disconnectDuringVerification(target)
+    await configure({ seid: 'DEVICE-B', sn: 'PAGE-SN-B' })
+    const before = (await calls()).length
+    await retry.click()
+    await expect(page.locator('.device-recovery-dialog:not(.device-changed-dialog)')).toHaveCount(0)
+    await expectChangedNotice()
+    await expectVerificationHidden()
+    expect((await calls()).slice(before)).toEqual(['device_connect', 'get_seid'])
+    await reconnectWithClearedVerification()
+    expect(await count('device_secure_check')).toBe(0)
+    expect(await count('device_sn_check')).toBe(0)
+  })
+
+  test(`${target} verification recovery skips extra connection checks after a device verdict`, async () => {
+    await launch()
+    if (target === 'device') await devicePage()
+    await configure({
+      fault: { id: 'illegal', method: 'device_secure_check', error: 'imkey_tsm_device_illegal' }
+    })
+    await page.getByTestId('secure-check-button').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('device illegal')
+    const before = (await calls()).length
+    await dialog.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expectVerificationRestored()
+    const identity = ['device_connect', 'get_seid', 'bind_check']
+    expect((await calls()).slice(before)).toEqual([
+      ...identity,
+      'device_secure_check',
+      'device_sn_check',
+      ...identity
+    ])
+  })
+}
+
 test('a device replacement while verification is in progress cannot publish the old result', async () => {
   await launch({ gate: true, gateMethod: 'device_sn_check' })
   await page.getByTestId('secure-check-button').click()

@@ -3,6 +3,7 @@ import { useDeviceStore } from '../store'
 import { refreshDeviceIdentity } from './deviceIdentity'
 import { useDeviceOperation } from './useDeviceOperation'
 import { useDeviceRecovery } from './useDeviceRecovery'
+import { useSecureCheck } from './useSecureCheck'
 
 export function useHomeDeviceIdentity() {
   const scope = useDeviceOperation()
@@ -52,5 +53,15 @@ export function useHomeDeviceIdentity() {
     device.homeVisited = true
     if (!firstEntry || !ready.value) void confirm()
   })
-  return { ready, checking, confirm }
+  // Losing readiness disables verification, but only a running check shows progress.
+  const secureCheck = useSecureCheck({
+    scope,
+    confirming: () => checking.value,
+    ready: () => ready.value,
+    beforeRetry: async () => {
+      if (!ready.value) await confirm()
+      return ready.value
+    }
+  })
+  return { ready, checking, confirm, secureCheck }
 }

@@ -1,6 +1,6 @@
 import { noDiagnostics, type DiagnosticLog } from './diagnostics'
 import { ipcMain, type BrowserWindow } from 'electron'
-import { autoUpdater, CancellationToken } from 'electron-updater'
+import { type AppUpdater, autoUpdater as defaultUpdater, CancellationToken } from 'electron-updater'
 import { assertTrustedSender } from './ipcPolicy'
 
 type DownloadResult = { status: 'downloaded' | 'cancelled' }
@@ -12,6 +12,25 @@ interface DownloadTask {
   error?: Error
 }
 
+// MacUpdater 6.8.9 uses a persistent listener for each quitAndInstall attempt.
+// Limit access to its private Squirrel bridge to the exact shape we need.
+interface MacInstall {
+  nativeUpdater: Pick<Electron.AutoUpdater, 'once' | 'removeListener' | 'checkForUpdates'>
+  squirrelDownloadedUpdate: boolean
+  handleUpdateDownloaded(): void
+}
+
+function isMacInstall(updater: AppUpdater): updater is AppUpdater & MacInstall {
+  const mac = updater as Partial<MacInstall>
+  return (
+    updater.autoInstallOnAppQuit === false &&
+    typeof mac.nativeUpdater?.once === 'function' &&
+    typeof mac.nativeUpdater.removeListener === 'function' &&
+    typeof mac.nativeUpdater.checkForUpdates === 'function' &&
+    typeof mac.handleUpdateDownloaded === 'function'
+  )
+}
+
 function normalizeVersion(version: unknown): string | undefined {
   return typeof version === 'string' ? version.trim() || undefined : undefined
 }
@@ -20,7 +39,8 @@ export function registerUpdater(
   getWindow: () => BrowserWindow | null,
   beforeInstall: () => void,
   log: DiagnosticLog = noDiagnostics,
-  onInstallFailed: () => void = () => {}
+  onInstallFailed: () => void = () => {},
+  autoUpdater = defaultUpdater
 ): void {
   const send = (channel: string, data: unknown): void => {
     const window = getWindow()
@@ -32,8 +52,17 @@ export function registerUpdater(
   let generation = 0
   let cancelWait: (() => void) | undefined
   let installing = false
+  let cleanupMacInstall: (() => void) | undefined
+
+  function resetInstall() {
+    cleanupMacInstall?.()
+    installing = false
+    downloadedVersion = undefined
+    onInstallFailed()
+  }
 
   function cancelDownload() {
+    if (cleanupMacInstall) resetInstall()
     if (!cancelWait && (!activeDownload || activeDownload.token.cancelled)) return
     generation++
     cancelWait?.()
@@ -53,12 +82,38 @@ export function registerUpdater(
     if (activeDownload) activeDownload.error = error
     // The native installer can report failure after quitAndInstall has returned.
     if (installing) {
-      installing = false
-      downloadedVersion = undefined
-      onInstallFailed()
+      resetInstall()
       log('error', 'updater.install-failed', { code: 'UPDATE_FAILED' })
     } else log('error', 'updater.error', { code: 'UPDATE_FAILED' })
     send('updater:message', { action: 'error', errorInfo: { message: error.message } })
+  }
+
+  function handleInstallThrow(error: unknown) {
+    // A synchronous error event may already have rolled back this request.
+    if (installing) handleUpdaterError(error instanceof Error ? error : new Error(String(error)))
+  }
+
+  function installMac(mac: MacInstall) {
+    cleanupMacInstall?.()
+    if (mac.squirrelDownloadedUpdate === true) return mac.handleUpdateDownloaded()
+    const native = mac.nativeUpdater
+    function cleanup() {
+      cleanupMacInstall = undefined
+      native.removeListener('update-downloaded', downloaded)
+    }
+    function downloaded() {
+      // EventEmitter can still dispatch a removed callback from an earlier snapshot.
+      if (cleanupMacInstall !== cleanup) return
+      cleanup()
+      try {
+        mac.handleUpdateDownloaded()
+      } catch (error) {
+        handleInstallThrow(error)
+      }
+    }
+    cleanupMacInstall = cleanup
+    native.once('update-downloaded', downloaded)
+    native.checkForUpdates()
   }
 
   autoUpdater.autoDownload = false
@@ -158,10 +213,10 @@ export function registerUpdater(
     log('info', 'updater.install')
     try {
       beforeInstall()
-      autoUpdater.quitAndInstall()
+      if (isMacInstall(autoUpdater)) installMac(autoUpdater)
+      else autoUpdater.quitAndInstall()
     } catch (error) {
-      // A synchronous error event may already have rolled back this request.
-      if (installing) handleUpdaterError(error instanceof Error ? error : new Error(String(error)))
+      handleInstallThrow(error)
       throw error
     }
   })

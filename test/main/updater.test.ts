@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { createRequire, Module } from 'node:module'
 import type { BrowserWindow } from 'electron'
 import { autoUpdater, CancellationToken } from 'electron-updater'
 import { registerUpdater } from '../../src/main/updater'
@@ -60,6 +62,35 @@ function progress() {
     delta: 4,
     bytesPerSecond: 1
   })
+}
+
+function registerMacUpdater() {
+  const native = Object.assign(new EventEmitter(), {
+    checkForUpdates: vi.fn(),
+    quitAndInstall: vi.fn()
+  })
+  // MacUpdater's constructor loads Electron via CommonJS, outside Vitest's vi.mock.
+  const require = createRequire(import.meta.url)
+  const { MacUpdater }: typeof import('electron-updater') = require('electron-updater')
+  const id = require.resolve('electron')
+  const previous = require.cache[id]
+  const electron = new Module(id)
+  electron.exports = { autoUpdater: native, app: { getVersion: () => '2.2.0' } }
+  electron.loaded = true
+  require.cache[id] = electron
+  try {
+    const mac = new MacUpdater()
+    mac.logger = null
+    const download = vi.spyOn(mac, 'downloadUpdate').mockResolvedValue([])
+    registerUpdater(() => window, beforeInstall, log, onInstallFailed, mac)
+    mac.emit('update-available', updateInfo)
+    // Keep MacUpdater's own permanent listener that tracks Squirrel readiness.
+    const baseline = native.listeners('update-downloaded')
+    return { mac, native, download, baseline }
+  } finally {
+    if (previous) require.cache[id] = previous
+    else delete require.cache[id]
+  }
 }
 
 beforeEach(() => {
@@ -277,4 +308,75 @@ describe('software updater IPC', () => {
       await expect(invoke('install')).rejects.toThrow('not downloaded')
     }
   )
+})
+
+describe('MacUpdater native installation', () => {
+  it('removes a failed attempt and lets only the retry install the native download', async () => {
+    const { native, download, baseline } = registerMacUpdater()
+    await invoke('download')
+    await invoke('install')
+    expect(native.checkForUpdates).toHaveBeenCalledOnce()
+    expect(native.listenerCount('update-downloaded')).toBe(baseline.length + 1)
+    const stale = native.listeners('update-downloaded').at(-1)!
+    await expect(invoke('cancel')).rejects.toThrow('already requested')
+    native.emit('error', new Error('Squirrel check failed'))
+    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expect(onInstallFailed).toHaveBeenCalledOnce()
+    await expect(invoke('install')).rejects.toThrow('not downloaded')
+
+    await invoke('download')
+    await invoke('install')
+    expect(download).toHaveBeenCalledTimes(2)
+    expect(beforeInstall).toHaveBeenCalledTimes(2)
+    expect(native.checkForUpdates).toHaveBeenCalledTimes(2)
+    expect(native.listenerCount('update-downloaded')).toBe(baseline.length + 1)
+    stale()
+    expect(native.quitAndInstall).not.toHaveBeenCalled()
+    native.emit('update-downloaded')
+    expect(native.quitAndInstall).toHaveBeenCalledOnce()
+    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    await expect(invoke('install')).rejects.toThrow('already requested')
+  })
+
+  it('disposes the listener when the native check throws synchronously', async () => {
+    const { native, baseline } = registerMacUpdater()
+    native.checkForUpdates.mockImplementationOnce(() => {
+      throw new Error('no feed')
+    })
+    await invoke('download')
+    await expect(invoke('install')).rejects.toThrow('no feed')
+    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expect(onInstallFailed).toHaveBeenCalledOnce()
+    native.emit('update-downloaded')
+    expect(native.quitAndInstall).not.toHaveBeenCalled()
+  })
+
+  it('revokes a pending Squirrel install when the available version changes', async () => {
+    const { mac, native, baseline } = registerMacUpdater()
+    await invoke('download')
+    await invoke('install')
+    mac.emit('update-available', { ...updateInfo, version: '2.2.2' })
+    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expect(onInstallFailed).toHaveBeenCalledOnce()
+    await expect(invoke('install')).rejects.toThrow('not downloaded')
+    native.emit('update-downloaded')
+    expect(native.quitAndInstall).not.toHaveBeenCalled()
+  })
+
+  it('recovers from a native install throw and installs an already fetched update directly', async () => {
+    const { native, baseline } = registerMacUpdater()
+    native.quitAndInstall.mockImplementationOnce(() => {
+      throw new Error('cannot install')
+    })
+    await invoke('download')
+    await invoke('install')
+    native.emit('update-downloaded')
+    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expect(onInstallFailed).toHaveBeenCalledOnce()
+    await invoke('download')
+    await invoke('install')
+    expect(native.checkForUpdates).toHaveBeenCalledOnce()
+    expect(native.quitAndInstall).toHaveBeenCalledTimes(2)
+    expect(native.listeners('update-downloaded')).toEqual(baseline)
+  })
 })
