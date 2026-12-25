@@ -52,17 +52,18 @@ export function registerUpdater(
   let generation = 0
   let cancelWait: (() => void) | undefined
   let installing = false
-  let cleanupMacInstall: (() => void) | undefined
+  let macReadyVersion: string | undefined
+  let macNativePending = false
 
   function resetInstall() {
-    cleanupMacInstall?.()
     installing = false
     downloadedVersion = undefined
     onInstallFailed()
   }
 
   function cancelDownload() {
-    if (cleanupMacInstall) resetInstall()
+    // Revoke permission to install, but keep listening until Squirrel settles.
+    if (macNativePending && installing) resetInstall()
     if (!cancelWait && (!activeDownload || activeDownload.token.cancelled)) return
     generation++
     cancelWait?.()
@@ -75,6 +76,7 @@ export function registerUpdater(
     if (availableVersion !== version) cancelDownload()
     availableVersion = version
     if (downloadedVersion !== version) downloadedVersion = undefined
+    if (macReadyVersion !== version) macReadyVersion = undefined
   }
 
   function handleUpdaterError(error: Error) {
@@ -93,27 +95,42 @@ export function registerUpdater(
     if (installing) handleUpdaterError(error instanceof Error ? error : new Error(String(error)))
   }
 
-  function installMac(mac: MacInstall) {
-    cleanupMacInstall?.()
-    if (mac.squirrelDownloadedUpdate === true) return mac.handleUpdateDownloaded()
+  function installMac(mac: MacInstall, version: string) {
+    // Squirrel events carry no request ID, and its ready flag survives feed changes.
+    if (macNativePending) throw new Error('Previous macOS update check is still pending')
+    if (macReadyVersion === version && mac.squirrelDownloadedUpdate === true)
+      return mac.handleUpdateDownloaded()
+
     const native = mac.nativeUpdater
-    function cleanup() {
-      cleanupMacInstall = undefined
+    let settled = false
+    function settle() {
+      if (settled) return false
+      settled = true
+      macNativePending = false
       native.removeListener('update-downloaded', downloaded)
+      native.removeListener('error', settle)
+      return true
     }
     function downloaded() {
-      // EventEmitter can still dispatch a removed callback from an earlier snapshot.
-      if (cleanupMacInstall !== cleanup) return
-      cleanup()
+      if (!settle() || !installing || downloadedVersion !== version) return
+      macReadyVersion = version
       try {
         mac.handleUpdateDownloaded()
       } catch (error) {
         handleInstallThrow(error)
       }
     }
-    cleanupMacInstall = cleanup
-    native.once('update-downloaded', downloaded)
-    native.checkForUpdates()
+    macReadyVersion = undefined
+    macNativePending = true
+    try {
+      native.once('update-downloaded', downloaded)
+      // MacUpdater already forwards the error to handleUpdaterError.
+      native.once('error', settle)
+      native.checkForUpdates()
+    } catch (error) {
+      settle()
+      throw error
+    }
   }
 
   autoUpdater.autoDownload = false
@@ -213,7 +230,7 @@ export function registerUpdater(
     log('info', 'updater.install')
     try {
       beforeInstall()
-      if (isMacInstall(autoUpdater)) installMac(autoUpdater)
+      if (isMacInstall(autoUpdater)) installMac(autoUpdater, downloadedVersion)
       else autoUpdater.quitAndInstall()
     } catch (error) {
       handleInstallThrow(error)

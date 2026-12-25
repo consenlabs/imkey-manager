@@ -86,7 +86,12 @@ function registerMacUpdater() {
     mac.emit('update-available', updateInfo)
     // Keep MacUpdater's own permanent listener that tracks Squirrel readiness.
     const baseline = native.listeners('update-downloaded')
-    return { mac, native, download, baseline }
+    const errorBaseline = native.listeners('error')
+    function expectSettled() {
+      expect(native.listeners('update-downloaded')).toEqual(baseline)
+      expect(native.listeners('error')).toEqual(errorBaseline)
+    }
+    return { mac, native, download, baseline, expectSettled }
   } finally {
     if (previous) require.cache[id] = previous
     else delete require.cache[id]
@@ -311,8 +316,21 @@ describe('software updater IPC', () => {
 })
 
 describe('MacUpdater native installation', () => {
+  async function expectFreshNativeCheck(
+    { native, expectSettled }: ReturnType<typeof registerMacUpdater>,
+    previousInstalls: number
+  ) {
+    await invoke('download')
+    await invoke('install')
+    expect(native.checkForUpdates).toHaveBeenCalledTimes(2)
+    expect(native.quitAndInstall).toHaveBeenCalledTimes(previousInstalls)
+    native.emit('update-downloaded')
+    expect(native.quitAndInstall).toHaveBeenCalledTimes(previousInstalls + 1)
+    expectSettled()
+  }
+
   it('removes a failed attempt and lets only the retry install the native download', async () => {
-    const { native, download, baseline } = registerMacUpdater()
+    const { native, download, baseline, expectSettled } = registerMacUpdater()
     await invoke('download')
     await invoke('install')
     expect(native.checkForUpdates).toHaveBeenCalledOnce()
@@ -320,7 +338,7 @@ describe('MacUpdater native installation', () => {
     const stale = native.listeners('update-downloaded').at(-1)!
     await expect(invoke('cancel')).rejects.toThrow('already requested')
     native.emit('error', new Error('Squirrel check failed'))
-    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expectSettled()
     expect(onInstallFailed).toHaveBeenCalledOnce()
     await expect(invoke('install')).rejects.toThrow('not downloaded')
 
@@ -334,49 +352,115 @@ describe('MacUpdater native installation', () => {
     expect(native.quitAndInstall).not.toHaveBeenCalled()
     native.emit('update-downloaded')
     expect(native.quitAndInstall).toHaveBeenCalledOnce()
-    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expectSettled()
     await expect(invoke('install')).rejects.toThrow('already requested')
   })
 
   it('disposes the listener when the native check throws synchronously', async () => {
-    const { native, baseline } = registerMacUpdater()
+    const fixture = registerMacUpdater()
+    const { native, expectSettled } = fixture
     native.checkForUpdates.mockImplementationOnce(() => {
       throw new Error('no feed')
     })
     await invoke('download')
     await expect(invoke('install')).rejects.toThrow('no feed')
-    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expectSettled()
     expect(onInstallFailed).toHaveBeenCalledOnce()
     native.emit('update-downloaded')
     expect(native.quitAndInstall).not.toHaveBeenCalled()
+    await expectFreshNativeCheck(fixture, 0)
   })
 
-  it('revokes a pending Squirrel install when the available version changes', async () => {
-    const { mac, native, baseline } = registerMacUpdater()
+  it('ignores a revoked native completion and waits for the new feed before installing', async () => {
+    const fixture = registerMacUpdater()
+    const { mac, native, expectSettled } = fixture
     await invoke('download')
     await invoke('install')
     mac.emit('update-available', { ...updateInfo, version: '2.2.2' })
-    expect(native.listeners('update-downloaded')).toEqual(baseline)
     expect(onInstallFailed).toHaveBeenCalledOnce()
     await expect(invoke('install')).rejects.toThrow('not downloaded')
     native.emit('update-downloaded')
     expect(native.quitAndInstall).not.toHaveBeenCalled()
+    expectSettled()
+    await expectFreshNativeCheck(fixture, 0)
+  })
+
+  it.each(['update-downloaded', 'error'])(
+    'blocks a new feed until the revoked native check settles with %s',
+    async event => {
+      const fixture = registerMacUpdater()
+      const { mac, native, download, expectSettled } = fixture
+      await invoke('download')
+      await invoke('install')
+      mac.emit('update-available', { ...updateInfo, version: '2.2.2' })
+      await invoke('download')
+      await expect(invoke('install')).rejects.toThrow(
+        'Previous macOS update check is still pending'
+      )
+      expect(native.checkForUpdates).toHaveBeenCalledOnce()
+      expect(native.quitAndInstall).not.toHaveBeenCalled()
+      expect(beforeInstall).toHaveBeenCalledTimes(2)
+      expect(onInstallFailed).toHaveBeenCalledTimes(2)
+      await expect(invoke('install')).rejects.toThrow('not downloaded')
+
+      if (event === 'error') native.emit('error', new Error('previous feed failed'))
+      else native.emit('update-downloaded')
+      expect(native.quitAndInstall).not.toHaveBeenCalled()
+      expectSettled()
+      await expectFreshNativeCheck(fixture, 0)
+      expect(download).toHaveBeenCalledTimes(3)
+    }
+  )
+
+  it.each(['throw', 'async error'])(
+    'does not reuse a previous version after native installation failure (%s)',
+    async failure => {
+      const fixture = registerMacUpdater()
+      const { mac, native, expectSettled } = fixture
+      const error = new Error('cannot install')
+      if (failure === 'throw')
+        native.quitAndInstall.mockImplementationOnce(() => {
+          throw error
+        })
+      await invoke('download')
+      await invoke('install')
+      native.emit('update-downloaded')
+      if (failure === 'async error') native.emit('error', error)
+      expect(onInstallFailed).toHaveBeenCalledOnce()
+      expect(native.quitAndInstall).toHaveBeenCalledOnce()
+      expectSettled()
+
+      mac.emit('update-available', { ...updateInfo, version: '2.2.2' })
+      await expectFreshNativeCheck(fixture, 1)
+    }
+  )
+
+  it('forgets native readiness even if a withdrawn version becomes available again', async () => {
+    const fixture = registerMacUpdater()
+    const { mac, native } = fixture
+    await invoke('download')
+    await invoke('install')
+    native.emit('update-downloaded')
+    native.emit('error', new Error('cannot install'))
+    mac.emit('update-not-available', updateInfo)
+    mac.emit('update-available', updateInfo)
+    await expectFreshNativeCheck(fixture, 1)
   })
 
   it('recovers from a native install throw and installs an already fetched update directly', async () => {
-    const { native, baseline } = registerMacUpdater()
+    const { native, expectSettled } = registerMacUpdater()
     native.quitAndInstall.mockImplementationOnce(() => {
       throw new Error('cannot install')
     })
     await invoke('download')
     await invoke('install')
     native.emit('update-downloaded')
-    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expectSettled()
     expect(onInstallFailed).toHaveBeenCalledOnce()
     await invoke('download')
     await invoke('install')
     expect(native.checkForUpdates).toHaveBeenCalledOnce()
     expect(native.quitAndInstall).toHaveBeenCalledTimes(2)
-    expect(native.listeners('update-downloaded')).toEqual(baseline)
+    expectSettled()
   })
 })
