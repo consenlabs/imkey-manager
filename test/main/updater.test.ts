@@ -23,6 +23,7 @@ vi.mock('electron-updater', async importOriginal => {
 
 const send = vi.fn()
 const beforeInstall = vi.fn()
+const onInstallFailed = vi.fn()
 const log = vi.fn()
 const sender = { send }
 const window = { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow
@@ -68,7 +69,7 @@ beforeEach(() => {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   download.mockResolvedValue([])
-  registerUpdater(() => window, beforeInstall, log)
+  registerUpdater(() => window, beforeInstall, log, onInstallFailed)
 })
 
 describe('software updater IPC', () => {
@@ -176,10 +177,51 @@ describe('software updater IPC', () => {
     await invoke('install')
     await expect(invoke('install')).rejects.toThrow('already requested')
     await expect(invoke('cancel')).rejects.toThrow('already requested')
+    await expect(invoke('download')).rejects.toThrow('already requested')
     expect(beforeInstall).toHaveBeenCalledOnce()
+    expect(onInstallFailed).not.toHaveBeenCalled()
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledOnce()
     expect(beforeInstall).toHaveBeenCalledBefore(vi.mocked(autoUpdater.quitAndInstall))
   })
+
+  it.each(['async error', 'throw', 'emit and throw'])(
+    'restores quit policy and requires a fresh download after installation failure (%s)',
+    async failure => {
+      available()
+      await invoke('download')
+      send.mockClear()
+      const error = new Error('native installer unavailable')
+      if (failure === 'async error') {
+        await invoke('install')
+        for (const method of ['install', 'cancel', 'download'])
+          await expect(invoke(method)).rejects.toThrow('already requested')
+        expect(onInstallFailed).not.toHaveBeenCalled()
+        autoUpdater.emit('error', error)
+      } else {
+        vi.mocked(autoUpdater.quitAndInstall).mockImplementationOnce(() => {
+          if (failure === 'emit and throw') autoUpdater.emit('error', error)
+          throw error
+        })
+        await expect(invoke('install')).rejects.toThrow(error.message)
+      }
+      expect(beforeInstall).toHaveBeenCalledBefore(onInstallFailed)
+      expect(onInstallFailed).toHaveBeenCalledOnce()
+      expect(log).toHaveBeenCalledWith('error', 'updater.install-failed', { code: 'UPDATE_FAILED' })
+      expect(send).toHaveBeenCalledExactlyOnceWith('updater:message', {
+        action: 'error',
+        errorInfo: { message: error.message }
+      })
+      await expect(invoke('install')).rejects.toThrow('not downloaded')
+      await invoke('cancel')
+      await expect(invoke('download')).resolves.toEqual({ status: 'downloaded' })
+      expect(download).toHaveBeenCalledTimes(2)
+      await invoke('install')
+      expect(beforeInstall).toHaveBeenCalledTimes(2)
+      expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(2)
+      await expect(invoke('install')).rejects.toThrow('already requested')
+      expect(onInstallFailed).toHaveBeenCalledOnce()
+    }
+  )
 
   it.each(['different', 'unavailable', 'blank'])(
     'invalidates cached versions on %s update',
@@ -231,6 +273,7 @@ describe('software updater IPC', () => {
         errorInfo: { message: error.message }
       })
       expect(log).toHaveBeenCalledWith('error', 'updater.error', { code: 'UPDATE_FAILED' })
+      expect(onInstallFailed).not.toHaveBeenCalled()
       await expect(invoke('install')).rejects.toThrow('not downloaded')
     }
   )

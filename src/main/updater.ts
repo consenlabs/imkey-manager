@@ -19,7 +19,8 @@ function normalizeVersion(version: unknown): string | undefined {
 export function registerUpdater(
   getWindow: () => BrowserWindow | null,
   beforeInstall: () => void,
-  log: DiagnosticLog = noDiagnostics
+  log: DiagnosticLog = noDiagnostics,
+  onInstallFailed: () => void = () => {}
 ): void {
   const send = (channel: string, data: unknown): void => {
     const window = getWindow()
@@ -47,14 +48,22 @@ export function registerUpdater(
     if (downloadedVersion !== version) downloadedVersion = undefined
   }
 
-  autoUpdater.autoDownload = false
-  autoUpdater.autoInstallOnAppQuit = false
-  autoUpdater.on('error', (error: Error) => {
+  function handleUpdaterError(error: Error) {
     if (activeDownload?.token.cancelled) return
     if (activeDownload) activeDownload.error = error
-    log('error', 'updater.error', { code: 'UPDATE_FAILED' })
+    // The native installer can report failure after quitAndInstall has returned.
+    if (installing) {
+      installing = false
+      downloadedVersion = undefined
+      onInstallFailed()
+      log('error', 'updater.install-failed', { code: 'UPDATE_FAILED' })
+    } else log('error', 'updater.error', { code: 'UPDATE_FAILED' })
     send('updater:message', { action: 'error', errorInfo: { message: error.message } })
-  })
+  }
+
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = false
+  autoUpdater.on('error', handleUpdaterError)
   autoUpdater.on('checking-for-update', () => send('updater:message', { action: 'checking' }))
   autoUpdater.on('update-available', info => {
     setAvailableVersion(normalizeVersion(info?.version))
@@ -151,8 +160,8 @@ export function registerUpdater(
       beforeInstall()
       autoUpdater.quitAndInstall()
     } catch (error) {
-      installing = false
-      log('error', 'updater.install-failed', { code: 'UPDATE_FAILED' })
+      // A synchronous error event may already have rolled back this request.
+      if (installing) handleUpdaterError(error instanceof Error ? error : new Error(String(error)))
       throw error
     }
   })

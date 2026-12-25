@@ -181,6 +181,45 @@ describe('software updates fail visibly and support retry', () => {
     expect(update.state.errorInfo).toBe('update server unavailable')
     expect(status.value).toBe(2)
   })
+  it('allows device operations while repeated software check failures remain retryable', async () => {
+    mocks.call.mockImplementation(async method =>
+      method === 'getSn' ? { isSuccess: true, result: 'TEST-SN' } : success(method)
+    )
+    const settings = useSettings()
+    const status = ref(1)
+    const update = useSoftwareUpdate(status)
+    bridge.updater.check
+      .mockRejectedValueOnce(new Error('source unavailable'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockImplementationOnce(async () => {
+        message({ action: 'updateAva', updateInfo: { version: '2.2.1' } })
+      })
+    await Promise.all([settings.init(), update.checkSoftUpdate()])
+    expect(status.value).toBe(2)
+    expect(settings.state).toMatchObject({ status: 1, SN: 'TEST-SN', deviceUnavailable: false })
+    await update.retry()
+    expect(status.value).toBe(2)
+    expect(update.state).toMatchObject({
+      errorInfo: 'still offline',
+      errorStage: 'check',
+      busy: false
+    })
+    await settings.exportBindCode()
+    expect(settings.firmware.state.supportCode).toBe(4)
+    settings.firmware.changeCode(0)
+    expect(status.value).toBe(2)
+    await update.retry()
+    expect(status.value).toBe(6)
+    expect(settings.state).toMatchObject({ status: 1, SN: 'TEST-SN', deviceUnavailable: false })
+    expect(update.state).toMatchObject({
+      errorInfo: '',
+      errorStage: '',
+      softNewVersionData: '2.2.1'
+    })
+    expect(bridge.updater.onMessage).toHaveBeenCalledOnce()
+    expect(bridge.updater.check).toHaveBeenCalledTimes(3)
+    expect(bridge.updater.download).not.toHaveBeenCalled()
+  })
   it('does not install after download rejection, and retries the download', async () => {
     bridge.updater.download.mockRejectedValueOnce(new Error('download unavailable'))
     const status = ref(4)

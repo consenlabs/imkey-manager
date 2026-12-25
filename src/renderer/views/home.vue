@@ -157,12 +157,12 @@
         </div>
       </div>
     </div>
-    <div v-else-if="ownsUpdater && errorInfo" class="home-update-error">
-      <ErrorDetail :message="errorInfo" :stage="errorStage" />
-      <button type="button" class="retry-button" @click="retry">
-        {{ $t('m.imKeyManager.retry') }}
-      </button>
-    </div>
+    <UpdateCheckError
+      v-else-if="ownsUpdater && errorInfo"
+      :message="errorInfo"
+      :stage="errorStage"
+      @retry="retry"
+    />
     <div class="tip6" v-else-if="ownsUpdater && status == 6">
       <p>{{ $t('m.imKeyManager.found_imKey_manager_new_version') }}</p>
       <button :disabled="updater.state.firmwareBusy" @click="updateNowTip">
@@ -176,6 +176,7 @@
 import { computed, onMounted, provide, ref, toRefs } from 'vue'
 import { useRoute } from 'vue-router'
 import ErrorDetail from '../components/ErrorDetail.vue'
+import UpdateCheckError from '../components/UpdateCheckError.vue'
 import UpdateReleaseNotes from '../components/UpdateReleaseNotes.vue'
 import { softwareUpdateKey, useSoftwareUpdate } from '../composables/useSoftwareUpdate'
 const route = useRoute()
@@ -193,21 +194,6 @@ defineExpose({ checkHomeUpdate: checkSoftUpdate })
 </script>
 
 <style scoped>
-.home-update-error {
-  position: fixed;
-  bottom: 23px;
-  left: 30px;
-  box-sizing: border-box;
-  width: 240px;
-  padding: 16px;
-  background: #fafbfc;
-  border-radius: 12px;
-}
-.home-update-error :deep(.operation-error) {
-  color: #8189a7;
-  font-size: 13px;
-  line-height: 20px;
-}
 .link:hover,
 hover {
   cursor: pointer;

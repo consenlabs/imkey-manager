@@ -17,8 +17,8 @@ import bookIcon from '../assets/device-pages/book.svg'
 import supportIcon from '../assets/device-pages/support.svg'
 import copyIcon from '../assets/device-pages/copy.svg'
 
-const secureCheck = useSecureCheck()
 const identity = useHomeDeviceIdentity()
+const secureCheck = useSecureCheck({ confirming: () => !identity.ready.value })
 const router = useRouter()
 const { t } = useI18n()
 const shortcuts = [
@@ -75,11 +75,10 @@ async function copySupportEmail() {
     <DeviceVerificationCard
       class="home-verification"
       variant="home"
-      :status="identity.ready.value ? secureCheck.state.status : 'idle'"
-      :activation-status="identity.ready.value ? secureCheck.state.activationStatus : null"
-      :activated-at="identity.ready.value ? secureCheck.state.activatedAt : null"
-      :disabled="!identity.ready.value"
-      :refreshing="identity.checking.value && identity.ready.value"
+      :status="secureCheck.state.status"
+      :activation-status="secureCheck.state.activationStatus"
+      :activated-at="secureCheck.state.activatedAt"
+      :confirming="secureCheck.state.confirming"
       @verify="secureCheck.check"
       @details="router.push('/home/setting')"
     />

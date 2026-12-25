@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ErrorDetail from '../components/ErrorDetail.vue'
+import UpdateCheckError from '../components/UpdateCheckError.vue'
 import { computed, inject, ref, toRefs, watch } from 'vue'
 import DeviceInfo from '../components/settings/DeviceInfo.vue'
 import DeviceVerificationCard from '../components/device/DeviceVerificationCard.vue'
@@ -40,13 +41,7 @@ const {
 const updater = inject(softwareUpdateKey, null) ?? useSoftwareUpdate(ref(1))
 updater.guardFirmware(busy)
 const { status, later, updateNow, updateNowTip, checkSoftUpdate } = updater
-const showUpdateStatus = computed(
-  () =>
-    !busy.value &&
-    (status.value === 4 ||
-      status.value === 5 ||
-      (status.value === 2 && !settings.state.deviceUnavailable && supportCode.value === 0))
-)
+const showUpdateStatus = computed(() => !busy.value && (status.value === 4 || status.value === 5))
 const { progress, softOldVersionData, softNewVersionData, softUpdateInfo } = toRefs(updater.state)
 const { copyText, exportBindCode } = settings
 const { changeCode, updateFirmware } = settings.firmware
@@ -108,12 +103,9 @@ defineExpose({ checkSoftUpdate })
     </div>
     <DeviceVerificationCard
       variant="device"
-      :refreshing="initializing && device.canEnterHome"
+      :confirming="verification.state.confirming"
       :status="
-        settings.state.deviceUnavailable ||
-        settings.state.recoveryIdentityUnbound ||
-        (initializing && !device.canEnterHome) ||
-        verification.state.identityChecking
+        settings.state.deviceUnavailable || settings.state.recoveryIdentityUnbound
           ? 'idle'
           : verification.state.status
       "
@@ -122,10 +114,7 @@ defineExpose({ checkSoftUpdate })
       :disabled="
         settings.state.deviceUnavailable ||
         settings.state.recoveryIdentityUnbound ||
-        initializing ||
         autoChecking ||
-        settings.state.awaitingIdentity ||
-        verification.state.identityChecking ||
         busy
       "
       @verify="!busy && !autoChecking && verification.check()"
@@ -145,7 +134,13 @@ defineExpose({ checkSoftUpdate })
       @change-code="changeCode"
       @update-firmware="updateFirmware"
     />
-    <div class="tip6" v-if="supportCode != 6 && status == 6">
+    <UpdateCheckError
+      v-if="status === 2 && updater.state.errorInfo && !busy && supportCode === 0"
+      :message="updater.state.errorInfo"
+      :stage="updater.state.errorStage"
+      @retry="checkSoftUpdate"
+    />
+    <div class="tip6" v-else-if="supportCode != 6 && status == 6">
       <p>{{ $t('m.imKeyManager.found_imKey_manager_new_version') }}</p>
       <button :disabled="busy" @click="!busy && updateNowTip()">
         {{ $t('m.imKeyManager.update') }}
@@ -159,7 +154,6 @@ defineExpose({ checkSoftUpdate })
     :installing="updater.state.installing"
     :error-info="updater.state.errorInfo"
     :error-stage="updater.state.errorStage"
-    @retry="checkSoftUpdate"
     :progress="progress"
     :soft-old-version-data="softOldVersionData"
     :soft-new-version-data="softNewVersionData"

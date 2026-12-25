@@ -100,7 +100,7 @@ it('confirms device identity on reentry before restoring the cached firmware res
   expect(count('exportBindCode')).toBe(0)
 })
 
-it('shows authorized device data immediately while the binding check runs', async () => {
+it('shows cached device info but masks verification from first render through binding', async () => {
   const first = useSettings()
   await first.init()
   useDeviceStore().verification = {
@@ -126,6 +126,13 @@ it('shows authorized device data immediately while the binding check runs', asyn
       : normal(method)
   )
   const second = useSettings()
+  const confirming = {
+    confirming: true,
+    status: 'idle',
+    activationStatus: null,
+    activatedAt: null
+  }
+  expect(second.secureCheck.state).toMatchObject(confirming)
   const pending = second.init()
   await vi.waitFor(() => expect(release).toBeTypeOf('function'))
   expect(second.state).toMatchObject({
@@ -137,6 +144,8 @@ it('shows authorized device data immediately while the binding check runs', asyn
   })
   expect(useDeviceStore().identityReady).toBe(true)
   expect(device.canEnterHome).toBe(true)
+  expect(second.secureCheck.state).toMatchObject(confirming)
+  expect(second.secureCheck.check()).toBeUndefined()
   release({ isSuccess: true, result: 'bound_this' })
   await pending
   expect(second.state).toMatchObject({
@@ -144,7 +153,14 @@ it('shows authorized device data immediately while the binding check runs', asyn
     initializing: false,
     firmwareChecked: true
   })
-  expect(useDeviceStore().verification.status).toBe('success')
+  expect(second.secureCheck.state).toMatchObject({
+    confirming: false,
+    status: 'success',
+    activationStatus: true,
+    activatedAt: '2024-01-01'
+  })
+  expect(count('checkDevice')).toBe(0)
+  expect(count('deviceSnCheck')).toBe(0)
   expect(count('cosCheckUpdate')).toBe(1)
 })
 

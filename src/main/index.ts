@@ -25,6 +25,9 @@ const getWindow = (): BrowserWindow | null => mainWindow
 const allowQuit = (): void => {
   quitting = true
 }
+const cancelQuit = (): void => {
+  quitting = false
+}
 function createWindow(): void {
   if (mainWindow) return
   mainWindow = createMainWindow(() => quitting)
@@ -91,7 +94,7 @@ if (registerSingleInstance(getWindow)) {
       encryptionKey: process.env.bindCode_encryptionKey
     })
     registerAppIpc(getWindow)
-    registerUpdater(getWindow, allowQuit, diagnostics.log)
+    registerUpdater(getWindow, allowQuit, diagnostics.log, cancelQuit)
     const recoveryStore = new FirmwareRecoveryStore({
       userData: app.getPath('userData'),
       getSeid: context => service!.call('getUpgradeSeid', undefined, context)

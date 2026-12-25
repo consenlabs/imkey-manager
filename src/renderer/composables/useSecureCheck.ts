@@ -6,24 +6,31 @@ import { useDeviceStore } from '../store'
 import { useDeviceRecovery } from './useDeviceRecovery'
 import { refreshDeviceIdentity } from './deviceIdentity'
 
-export function useSecureCheck(options: { scope?: DeviceOperation } = {}) {
+export function useSecureCheck(
+  options: { scope?: DeviceOperation; confirming?: () => boolean } = {}
+) {
   const scope = options.scope || useDeviceOperation()
   const call = scope.call
   const device = useDeviceStore()
   const recovery = useDeviceRecovery(scope)
   let ownedRevision: number | undefined
+  // Keep the last result in the session, but never attribute it to an unconfirmed device.
+  const confirming = () => device.identityChecking || (options.confirming?.() ?? false)
   const state = reactive({
+    get confirming() {
+      return confirming()
+    },
     get status() {
-      return device.verification.status
+      return confirming() ? 'idle' : device.verification.status
     },
     get errorInfo() {
       return device.verification.errorInfo
     },
     get activationStatus() {
-      return device.verification.activationStatus
+      return confirming() ? null : device.verification.activationStatus
     },
     get activatedAt() {
-      return device.verification.activatedAt
+      return confirming() ? null : device.verification.activatedAt
     },
     get identityChecking() {
       return device.identityChecking
@@ -41,7 +48,7 @@ export function useSecureCheck(options: { scope?: DeviceOperation } = {}) {
   }
 
   function check() {
-    if (!scope.active() || device.verification.status === 'checking') return
+    if (!scope.active() || confirming() || device.verification.status === 'checking') return
     device.clearVerification()
     ownedRevision = device.verificationRevision
     const revision = ownedRevision

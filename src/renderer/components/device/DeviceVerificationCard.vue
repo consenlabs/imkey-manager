@@ -15,10 +15,10 @@ const props = defineProps<{
   activationStatus: boolean | null
   activatedAt: string | null
   disabled?: boolean
-  refreshing?: boolean
+  confirming: boolean
 }>()
 const emit = defineEmits<{ verify: []; details: [] }>()
-const verified = computed(() => props.status === 'success')
+const verified = computed(() => !props.confirming && props.status === 'success')
 const busy = computed(() => props.status === 'checking')
 const { t } = useI18n()
 async function openVerificationInfo() {
@@ -36,16 +36,19 @@ async function openVerificationInfo() {
     :class="`verification-${variant}`"
     data-testid="device-verification-card"
     :data-status="status"
-    :aria-busy="busy"
+    :aria-busy="busy || confirming"
   >
     <h3>
       {{ $t('m.devicePages.verification') }}
-      <span v-if="refreshing && verified" class="identity-refresh" role="status">
-        {{ $t('m.devicePages.cached_device') }}
+      <span v-if="confirming" class="identity-refresh" role="status">
+        {{ $t('m.devicePages.confirming_device') }}
       </span>
     </h3>
-    <div class="verification-panel" :class="{ 'home-verified': variant === 'home' && verified }">
-      <template v-if="variant === 'home' && !verified">
+    <div
+      class="verification-panel"
+      :class="{ 'home-results': variant === 'home' && (verified || confirming) }"
+    >
+      <template v-if="variant === 'home' && !verified && !confirming">
         <div class="device-illustration" aria-hidden="true">
           <img class="device-image" :src="deviceIllustration" alt="" />
           <img class="magnifier-handle" :src="magnifierHandle" alt="" />
@@ -88,7 +91,7 @@ async function openVerificationInfo() {
           <dd>{{ verified ? activatedAt || '—' : '—' }}</dd>
         </div>
         <button
-          v-if="variant === 'home'"
+          v-if="variant === 'home' && verified"
           type="button"
           class="device-details-link"
           data-testid="device-details-link"
@@ -101,7 +104,7 @@ async function openVerificationInfo() {
         type="button"
         class="verification-button"
         data-testid="secure-check-button"
-        :disabled="busy || disabled"
+        :disabled="busy || confirming || disabled"
         @click="emit('verify')"
       >
         <i v-if="busy" class="fas fa-circle-notch fa-spin" aria-hidden="true" />
@@ -223,7 +226,7 @@ async function openVerificationInfo() {
   outline: 2px solid #8189a7;
   outline-offset: 3px;
 }
-.verification-home .home-verified {
+.verification-home .home-results {
   display: block;
   padding: 27px 35px;
 }

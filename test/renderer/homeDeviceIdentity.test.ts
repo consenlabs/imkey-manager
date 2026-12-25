@@ -75,8 +75,16 @@ it('reuses the wallet identity on first home entry only, even after in-session r
 
   authorizeHome()
   const second = mountHome()
-  expect(second.ready.value).toBe(true)
+  const card = useSecureCheck({ confirming: () => !second.ready.value })
+  expect(second.ready.value).toBe(false)
   expect(second.checking.value).toBe(true)
+  expect(card.state).toMatchObject({
+    confirming: true,
+    status: 'idle',
+    activationStatus: null,
+    activatedAt: null
+  })
+  expect(card.check()).toBeUndefined()
   await vi.waitFor(() => expect(second.checking.value).toBe(false))
   expect(mocks.call.mock.calls.map(([method]) => method)).toEqual([
     'connectDevice',
@@ -84,7 +92,12 @@ it('reuses the wallet identity on first home entry only, even after in-session r
     'deviceBindCheck'
   ])
   expect(second.ready.value).toBe(true)
-  expect(useDeviceStore().verification.status).toBe('success')
+  expect(card.state).toMatchObject({
+    confirming: false,
+    status: 'success',
+    activationStatus: true,
+    activatedAt: '2024-02-29'
+  })
 })
 
 it('reuses the connection check again only after a new session has been authorized', () => {
@@ -101,7 +114,7 @@ it('reuses the connection check again only after a new session has been authoriz
   expect(device.verification.status).toBe('idle')
 })
 
-it('drops a verification queued during a background check if the connected device changed', async () => {
+it('withholds the Home result throughout a delayed connection to a replacement device', async () => {
   authorizeHome()
   mountHome()
   mocks.unmounted.splice(0).forEach(callback => callback())
@@ -109,17 +122,22 @@ it('drops a verification queued during a background check if the connected devic
   mocks.call.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
   const home = mountHome()
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
-  expect(home.ready.value).toBe(true)
+  expect(home.ready.value).toBe(false)
   expect(home.checking.value).toBe(true)
-  expect(useDeviceStore().verification.status).toBe('success')
-  const check = useSecureCheck()
-  const pending = check.check()
-  expect(check.state.status).toBe('checking')
+  const check = useSecureCheck({ confirming: () => !home.ready.value })
+  expect(check.state).toMatchObject({
+    confirming: true,
+    status: 'idle',
+    activationStatus: null,
+    activatedAt: null
+  })
+  expect(check.check()).toBeUndefined()
   seid = 'SEID-B'
   finish({ isSuccess: true, result: 'success' })
-  await pending
+  await vi.waitFor(() => expect(home.checking.value).toBe(false))
   expect(home.ready.value).toBe(false)
   expect(check.state.status).toBe('idle')
+  expect(useDeviceStore().verification.status).toBe('idle')
   expect(useDeviceStore().canEnterHome).toBe(false)
   expect(mocks.call.mock.calls.map(([method]) => method)).toEqual(['connectDevice', 'getSeid'])
   expect(mocks.offer).toHaveBeenCalledOnce()

@@ -19,7 +19,6 @@ export function useSettings() {
   const callDevice = operation.call
   const recovery = useDeviceRecovery(operation)
   const firmware = useFirmwareUpgrade('setting', operation)
-  const secureCheck = useSecureCheck({ scope: operation })
   const state = reactive({
     status: 1,
     initializing: true,
@@ -34,6 +33,10 @@ export function useSettings() {
     deviceUnavailable: false,
     errorInfo: '',
     errorStage: ''
+  })
+  const secureCheck = useSecureCheck({
+    scope: operation,
+    confirming: () => state.refreshing || state.initializing || state.awaitingIdentity
   })
   let active = true
   let loading = false
@@ -145,6 +148,8 @@ export function useSettings() {
     !firmware.pendingRecoveryOptions() &&
     usableCachedInfo()
   if (snapshot) {
+    // The first render precedes the onMounted identity check.
+    state.refreshing = true
     restoreCachedInfo(snapshot)
     state.initializing = false
   }

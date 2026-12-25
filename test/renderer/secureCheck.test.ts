@@ -78,18 +78,27 @@ it('verifies authenticity and SN metadata, then confirms identity before publish
   })
 })
 
-it('shares the last verified result between page consumers without new mount queries', async () => {
+it('shares verification but masks both consumers during a shared identity check', async () => {
   const home = createCheck()
   await home.check()
   const details = createCheck()
   expect(details.state.status).toBe('success')
   useDeviceStore().prepareIdentityCheck()
-  expect(home.state.status).toBe('success')
-  expect(details.state.activatedAt).toBe('2024-02-29')
+  for (const consumer of [home, details]) {
+    expect(consumer.state).toMatchObject({
+      confirming: true,
+      status: 'idle',
+      activationStatus: null,
+      activatedAt: null
+    })
+    expect(consumer.check()).toBeUndefined()
+  }
   for (const mounted of mocks.mounted) await mounted()
+  useDeviceStore().identityChecking = false
   expect(details.state.status).toBe('success')
   expect(home.state.activatedAt).toBe('2024-02-29')
   expect(methods().filter(method => method === 'checkDevice')).toHaveLength(1)
+  expect(methods().filter(method => method === 'deviceSnCheck')).toHaveLength(1)
 })
 
 it.each([

@@ -75,12 +75,12 @@ async function launch(options: Control = {}): Promise<void> {
 async function tab(index: number): Promise<void> {
   await page.locator('.routerBar li').nth(index).click()
 }
-// A cached button is enabled before the background identity read completes.
-// Wait for that read before changing the fixture for the next visit.
+// Wait for the home identity read before changing the fixture for the next visit.
 async function returnHome(): Promise<void> {
   const bindings = await count('bind_check')
   await tab(0)
   await expect.poll(() => count('bind_check')).toBe(bindings + 1)
+  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
 }
 async function devicePage(): Promise<void> {
   await tab(2)
@@ -95,6 +95,34 @@ async function verify(): Promise<void> {
     'data-status',
     'success'
   )
+}
+async function expectVerificationHidden(): Promise<void> {
+  const card = page.getByTestId('device-verification-card')
+  await expect(card).toHaveAttribute('data-status', 'idle')
+  await expect(card.getByTestId('secure-check-button')).toBeDisabled()
+  await expect(card.locator('.verification-passed, .authenticity-row img')).toHaveCount(0)
+  await expect(card.getByText('Verified', { exact: true })).toHaveCount(0)
+  await expect(card.getByText('Activated', { exact: true })).toHaveCount(0)
+  await expect(card).not.toContainText('2026-10-18')
+}
+async function expectConfirmingDevice(): Promise<void> {
+  const card = page.getByTestId('device-verification-card')
+  const status = card.getByRole('status')
+  await expect(status).toBeVisible()
+  await expect(status).toHaveText('Confirming device…')
+  await expectVerificationHidden()
+  await expect(card.getByTestId('device-details-link')).toHaveCount(0)
+  await expect(card.locator('.activation-row dd')).toHaveText('—')
+  await expect(card.locator('.activation-date-row dd')).toHaveText('—')
+}
+async function expectVerificationRestored(): Promise<void> {
+  const card = page.getByTestId('device-verification-card')
+  await expect(card).toHaveAttribute('data-status', 'success')
+  await expect(card.getByRole('status')).toHaveCount(0)
+  await expect(card.locator('.verification-passed img')).toBeVisible()
+  await expect(card.locator('.activation-row dd')).toHaveText('Activated')
+  await expect(card.locator('.activation-date-row dd')).toHaveText('2026-10-18')
+  await expect(card.getByTestId('secure-check-button')).toBeEnabled()
 }
 async function checkFirmware(): Promise<void> {
   await page.getByTestId('firmware-check-button').click()
@@ -144,7 +172,7 @@ async function expectInitialLoading(): Promise<void> {
   await expect(page.locator('.device-info-primary > div').last().locator('dd')).toHaveText('—')
   await expect(page.locator('.device-info-secondary > div').last().locator('dd')).toHaveText('—')
   await expect(page.locator('.exportBindCode')).toBeDisabled()
-  await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+  await expectConfirmingDevice()
   await expect(page.getByTestId('secure-check-button')).toHaveText('Verify device')
   await expect(page.getByTestId('secure-check-button').locator('.fa-spin')).toHaveCount(0)
   expect(await count('device_secure_check')).toBe(0)
@@ -195,7 +223,7 @@ test('freshly authorized Home reuses the final connection check until an operati
   expect(await count('device_connect')).toBe(3)
 })
 
-test('cached firmware and verification remain available during the Device identity check', async () => {
+test('Device keeps cached firmware but withholds verification until binding is confirmed', async () => {
   await launch()
   await devicePage()
   await checkFirmware()
@@ -209,6 +237,7 @@ test('cached firmware and verification remain available during the Device identi
   const bindings = await count('bind_check')
   const firmwareChecks = await count('cos_check_update')
   const secureChecks = await count('device_secure_check')
+  const snChecks = await count('device_sn_check')
   await configure({ gate: true, gateMethod: 'device_connect' })
   await tab(2)
   await expect.poll(() => count('device_connect')).toBe(connections + 1)
@@ -219,24 +248,20 @@ test('cached firmware and verification remain available during the Device identi
   await expect(page.getByTestId('firmware-check-result')).toHaveAttribute('data-status', 'latest')
   await expect(page.getByTestId('firmware-check-button')).toBeEnabled()
   await expect(page.locator('.exportBindCode')).toBeEnabled()
-  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-    'data-status',
-    'success'
-  )
-  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
-  await configure({ gate: false })
+  await expectConfirmingDevice()
+  await configure({ gateMethod: 'bind_check' })
   await expect.poll(() => count('bind_check')).toBe(bindings + 1)
+  await expectConfirmingDevice()
+  await configure({ gate: false })
   await expect(page.locator('.device-page-info .identity-refresh')).toHaveCount(0)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
   await expect(page.getByTestId('firmware-check-result')).toHaveAttribute('data-status', 'latest')
   await expect(page.getByTestId('firmware-check-button')).toBeEnabled()
   await expect(page.locator('.exportBindCode')).toBeEnabled()
-  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-    'data-status',
-    'success'
-  )
+  await expectVerificationRestored()
   expect(await count('cos_check_update')).toBe(firmwareChecks)
   expect(await count('device_secure_check')).toBe(secureChecks)
+  expect(await count('device_sn_check')).toBe(snChecks)
 })
 
 test('leaving initial loading discards its late response before a fresh device page opens', async () => {
@@ -248,8 +273,7 @@ test('leaving initial loading discards its late response before a fresh device p
   await expect.poll(() => count('get_firmware_version')).toBe(readsBeforeEntry + 1)
   await expectInitialLoading()
   await tab(0)
-  // The queued Home identity check does not block interaction.
-  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
+  await expectConfirmingDevice()
   await configure({ gate: false, sn: 'PAGE-SN-REFRESHED', firmware: '2.0.0' })
   await tab(2)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-REFRESHED')
@@ -272,12 +296,15 @@ test('same-device page visits recheck identity and reuse firmware and verificati
   const snChecks = await count('device_sn_check')
   const connections = await count('device_connect')
   const bindings = await count('bind_check')
-  await returnHome()
-  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-    'data-status',
-    'success'
-  )
+  await configure({ gate: true, gateMethod: 'device_connect' })
+  await tab(0)
   await expect.poll(() => count('device_connect')).toBe(connections + 1)
+  await expectConfirmingDevice()
+  await configure({ gateMethod: 'bind_check' })
+  await expect.poll(() => count('bind_check')).toBe(bindings + 1)
+  await expectConfirmingDevice()
+  await configure({ gate: false })
+  await expectVerificationRestored()
   await devicePage()
   await expect.poll(() => count('bind_check')).toBe(bindings + 2)
   await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
@@ -306,25 +333,14 @@ test('fast navigation while a Home identity check is pending preserves the autho
   await configure({ gate: true, gateMethod: 'device_connect' })
   await tab(0)
   await expect.poll(() => count('device_connect')).toBe(connections + 1)
-  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-    'data-status',
-    'success'
-  )
-  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
+  await expectConfirmingDevice()
   await tab(2)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
-  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-    'data-status',
-    'success'
-  )
-  await expect(page.getByTestId('secure-check-button')).toBeEnabled()
+  await expectConfirmingDevice()
   await configure({ gate: false })
   await expect.poll(() => count('bind_check')).toBe(bindings + 1)
   await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
-  await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-    'data-status',
-    'success'
-  )
+  await expectVerificationRestored()
   expect(await count('device_connect')).toBeGreaterThanOrEqual(connections + 2)
   expect(await count('cos_check_update')).toBe(firmwareChecks)
   expect(await count('device_secure_check')).toBe(secureChecks)
@@ -838,63 +854,55 @@ test('firmware checking only reads device identity and versions without binding 
 for (const target of ['home', 'device'] as const) {
   for (const changed of ['identity', 'binding', 'disconnected', 'read-failure'] as const) {
     test(
-      changed + ' on ' + target + ' reentry invalidates cached results and pending actions',
+      changed +
+        ' on ' +
+        target +
+        ' reentry never exposes verification while connecting or after failure',
       async () => {
         await launch()
         await verify()
         await devicePage()
-        await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-          'data-status',
-          'success'
-        )
+        await expectVerificationRestored()
         if (target === 'device') {
           await returnHome()
-          await expect(page.getByTestId('device-verification-card')).toHaveAttribute(
-            'data-status',
-            'success'
-          )
+          await expectVerificationRestored()
         }
         const firmwareChecks = await count('cos_check_update')
         const secureChecks = await count('device_secure_check')
         const snChecks = await count('device_sn_check')
         const connections = await count('device_connect')
-        await configure({
-          gate: true,
-          gateMethod: 'device_connect',
-          ...(changed === 'identity'
-            ? { seid: 'DEVICE-B', sn: 'PAGE-SN-B' }
-            : changed === 'binding'
-              ? { binding: 'unbound' as const }
-              : changed === 'disconnected'
-                ? {
-                    fault: {
-                      id: 'disconnected-reentry',
-                      method: 'device_connect',
-                      error: 'device_not_connected'
-                    }
-                  }
-                : {
-                    fault: {
-                      id: 'identity-reentry',
-                      method: 'get_seid',
-                      error: 'identity_read_failed'
-                    }
-                  })
-        })
-        await tab(target === 'home' ? 0 : 2)
-        await expect.poll(() => count('device_connect')).toBe(connections + 1)
-        await expect(page.getByTestId('secure-check-button')).toBeEnabled()
-        // Check both passive invalidation and an operation clicked while rechecking.
-        if (changed === 'identity' || changed === 'disconnected')
-          await page.getByTestId('secure-check-button').click()
-        await configure({ gate: false })
+        const change: Control = {
+          identity: { seid: 'DEVICE-B', sn: 'PAGE-SN-B' },
+          binding: { binding: 'unbound' as const },
+          disconnected: {
+            fault: {
+              id: 'disconnected-reentry',
+              method: 'device_connect',
+              error: 'device_not_connected'
+            }
+          },
+          'read-failure': {
+            fault: { id: 'identity-reentry', method: 'get_seid', error: 'identity_read_failed' }
+          }
+        }[changed]
+        await configure({ gate: true, gateMethod: 'device_connect' })
+        try {
+          await tab(target === 'home' ? 0 : 2)
+          await expect.poll(() => count('device_connect')).toBe(connections + 1)
+          await expectConfirmingDevice()
+          // Replace A with B while connection is still pending, before get_seid.
+          await configure(change)
+          if (target === 'device') {
+            await expect(page.getByTestId('device-info-card')).toContainText('PAGE-SN-A')
+            await expect(page.getByTestId('firmware-check-button')).toBeEnabled()
+          }
+          await expectConfirmingDevice()
+        } finally {
+          await configure({ gate: false })
+        }
         await expect(page.getByRole('dialog')).toBeVisible()
         await expect(page.locator('body')).not.toContainText('PAGE-SN-A')
-        await expect(
-          page.locator('[data-testid="device-verification-card"][data-status="success"]')
-        ).toHaveCount(0)
-        await expect(page.getByTestId('secure-check-result')).not.toContainText('2026-10-18')
-        await expect(page.getByTestId('secure-check-button')).toBeDisabled()
+        await expectVerificationHidden()
         expect(await count('device_connect')).toBe(connections + 1)
         expect(await count('cos_check_update')).toBe(firmwareChecks)
         expect(await count('device_secure_check')).toBe(secureChecks)

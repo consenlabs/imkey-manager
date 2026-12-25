@@ -11,6 +11,7 @@ export const m = {
     device_information: 'Device information',
     cached_device: 'Showing previous results while confirming the connected device…',
     verification: 'Device verification',
+    confirming_device: 'Confirming device…',
     verify_your_device: 'Verify your imKey Pro',
     verification_suggestion: 'Verify your device’s authenticity and check its activation status.',
     authenticity: 'Authenticity',

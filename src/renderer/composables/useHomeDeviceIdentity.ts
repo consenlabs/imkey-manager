@@ -9,15 +9,16 @@ export function useHomeDeviceIdentity() {
   const device = useDeviceStore()
   const recovery = useDeviceRecovery(scope)
   const confirmedSession = ref<number>()
-  const ready = computed(
-    () =>
-      !device.identityChecking &&
-      (device.canEnterHome || (confirmedSession.value === device.sessionId && device.identityReady))
-  )
   // Connection and setup already verified binding, wallet and SEID just before
   // routing here. A later firmware reauthorization is still the same session.
   const firstEntry = !device.homeVisited && device.canEnterHome && !device.identityChecking
   const checking = ref(!firstEntry)
+  const ready = computed(
+    () =>
+      !checking.value &&
+      !device.identityChecking &&
+      (device.canEnterHome || (confirmedSession.value === device.sessionId && device.identityReady))
+  )
   let pending = false
 
   async function confirm(): Promise<void> {

@@ -201,10 +201,13 @@ test('updater errors are visible and retry reaches the normal update UI', async 
     }
   })
   await checkUpdate()
-  await expect(page.locator('.status2 .operation-error')).toContainText(
+  await expect(page.locator('.home-update-error .operation-error')).toContainText(
     'E2E update server unavailable'
   )
-  await page.locator('.status2 button').click()
+  await expect(page.getByTestId('device-page')).toBeVisible()
+  await expect(page.locator('.status2')).toHaveCount(0)
+  await page.locator('.home-update-error button').click()
+  await expect(page.locator('.home-update-error')).toHaveCount(0)
   await expect(page.locator('.tip6')).toHaveCount(1)
   await expect(page.locator('.tip6')).toBeVisible()
   await page.locator('.tip6 button').click()
@@ -221,6 +224,81 @@ test('updater errors are visible and retry reaches the normal update UI', async 
   await expect(page.locator('.updateNow')).toBeVisible()
   await expectButtonsInside(page.locator('.status4AlertBox'))
   await page.screenshot({ path: 'test-results/error-updater-retry.png', fullPage: true })
+})
+
+test('a persistent background update failure leaves device controls usable across tabs', async () => {
+  await launch('controlled')
+  // Intercept the automatic check before Home mounts, including every offline retry.
+  const source = await application.evaluateHandle(({ app }) => {
+    const require = process
+      .getBuiltinModule('module')
+      .createRequire(app.getAppPath() + '/package.json')
+    const updater = require('electron-updater').autoUpdater
+    let offline = true
+    let checks = 0
+    updater.checkForUpdates = async () => {
+      checks++
+      if (offline) throw new Error(`E2E update source offline ${checks}`)
+      updater.emit('update-available', { version: '2.2.1', releaseNotes: 'Back online' })
+      return null
+    }
+    return { restore: () => (offline = false) }
+  })
+  await connect()
+  const error = page.locator('.home-update-error')
+  const retry = error.getByRole('button', { name: 'Retry' })
+  const device = page.getByTestId('device-page')
+  const info = page.getByTestId('device-info-card')
+  const tabs = page.locator('.routerBar li')
+  for (let visit = 1; visit <= 2; visit++) {
+    await expect(page.locator('.manager-home')).toBeVisible()
+    await expect(error).toContainText(`E2E update source offline ${visit}`)
+    await tabs.nth(1).click()
+    await expect(page.locator('.appItem li').first()).toBeVisible()
+    await expect(error).toHaveCount(1)
+    await expect(retry).toBeVisible()
+    await settings()
+    await expect(device).toBeVisible()
+    await expect(info).toContainText('1.9.05')
+    await expect(info).toContainText('3.0.03')
+    await expect(page.getByTestId('firmware-check-button')).toBeEnabled()
+    await expect(error).toHaveCount(1)
+    await expect(retry).toBeVisible()
+    await expect(page.locator('.status2, .tip6, .status4AlertBox, .status5AlertBox')).toHaveCount(0)
+    const bounds = await error.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      const content = document.querySelector('[data-testid="device-page"]')!.getBoundingClientRect()
+      return {
+        fixed: getComputedStyle(node).position === 'fixed',
+        lowerLeft:
+          rect.left >= 0 &&
+          rect.right <= content.left &&
+          rect.bottom > innerHeight / 2 &&
+          rect.bottom <= innerHeight
+      }
+    })
+    expect(bounds).toEqual({ fixed: true, lowerLeft: true })
+    await page.locator('.exportBindCode').click()
+    await expect(page.locator('.alert4 .codeBox')).toBeVisible()
+    await expect(error).toHaveCount(0)
+    await page.locator('.alert4 button').click()
+    await expect(retry).toBeVisible()
+    if (visit === 1) {
+      await retry.click()
+      await expect(error).toContainText('E2E update source offline 2')
+      await expect(device).toBeVisible()
+      await tabs.first().click()
+    }
+  }
+  await source.evaluate(mock => mock.restore())
+  await retry.click()
+  await expect(error).toHaveCount(0)
+  await expect(device).toBeVisible()
+  await expect(page.locator('.tip6')).toHaveCount(1)
+  await page.locator('.tip6 button').click()
+  await expect(page.locator('.status4AlertBox')).toContainText('Back online')
+  await page.locator('.later').click()
+  await expect(info).toContainText('SN123')
 })
 
 test('home updater errors remain visible and settings owns exactly one update UI', async () => {
@@ -402,6 +480,10 @@ test('background update results and errors keep device failure details and contr
     await expect(page.getByTestId('firmware-check-button')).toBeDisabled()
     await expect(page.getByTestId('secure-check-button')).toBeDisabled()
     await expect(page.locator('.exportBindCode')).toBeDisabled()
+    if (result === 'error') {
+      await expect(page.locator('.home-update-error')).toContainText('E2E background check failed')
+      await expect(page.locator('.status2')).toHaveCount(0)
+    }
   }
 })
 
@@ -420,7 +502,7 @@ test('Bluetooth confirmation hides the update prompt and firmware work blocks so
   await expect(page.locator('.tip6')).toHaveCount(0)
   await backgroundCheck('error')
   await expect(page.locator('.alert2 button')).toBeVisible()
-  await expect(page.locator('.status2')).toHaveCount(0)
+  await expect(page.locator('.status2, .home-update-error')).toHaveCount(0)
   await backgroundCheck('update-available')
   await expect(page.locator('.tip6')).toHaveCount(0)
   await configureDevice({ ...ble, gate: true, gateMethod: 'cos_update' })
@@ -431,7 +513,9 @@ test('Bluetooth confirmation hides the update prompt and firmware work blocks so
     await expect(update).toBeDisabled()
     await backgroundCheck('error')
     await expect(progress).toBeVisible()
-    await expect(page.locator('.status2, .status4AlertBox, .status5AlertBox')).toHaveCount(0)
+    await expect(
+      page.locator('.status2, .home-update-error, .status4AlertBox, .status5AlertBox')
+    ).toHaveCount(0)
   } finally {
     await configureDevice(ble)
   }
@@ -468,3 +552,39 @@ for (const language of ['en-US', 'zh-CN']) {
     await expectButtonsInside(page.locator('.alert2'))
   })
 }
+
+test('a late native install error lets the device page download again and retry', async () => {
+  await launch()
+  await connect()
+  await settings()
+  const installer = await application.evaluateHandle(({ app }) => {
+    const require = process
+      .getBuiltinModule('module')
+      .createRequire(app.getAppPath() + '/package.json')
+    const updater = require('electron-updater').autoUpdater
+    let downloads = 0
+    let installs = 0
+    updater.downloadUpdate = async () => {
+      downloads++
+      updater.emit('update-downloaded', { version: '2.2.1' })
+    }
+    updater.quitAndInstall = () => installs++
+    return {
+      counts: () => ({ downloads, installs }),
+      fail: () => updater.emit('error', new Error('Native installer unavailable'))
+    }
+  })
+  const counts = () => installer.evaluate(mock => mock.counts())
+  await backgroundCheck('update-available')
+  await page.locator('.tip6 button').click()
+  await page.locator('.updateNow').click()
+  await expect.poll(counts).toEqual({ downloads: 1, installs: 1 })
+  await installer.evaluate(mock => mock.fail())
+  await expect(page.locator('.status4AlertBox .operation-error')).toContainText(
+    'Native installer unavailable'
+  )
+  await page.locator('.updateNow').click()
+  await expect.poll(counts).toEqual({ downloads: 2, installs: 2 })
+  await expect(page.locator('.status5AlertBox')).toBeVisible()
+  await expect(page.locator('.status5AlertBox a, .operation-error')).toHaveCount(0)
+})
